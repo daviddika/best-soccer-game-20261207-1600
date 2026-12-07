@@ -1,0 +1,41 @@
+/* Striker Sunset — page chrome around the game canvas. The match itself is
+   drawn on the canvas; this file only centres it and keeps the text legible. */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #0a1420;
+  color: #e8eef5;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+}
+canvas {
+  display: block;
+  width: min(1280px, 100%);
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.55);
+  background: #123f22;
+  cursor: pointer;
+  outline: none;
+}
+canvas:focus-visible {
+  outline: 3px solid #ffd23f;
+  outline-offset: 3px;
+}
+.hint {
+  margin: 0;
+  max-width: 1280px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #9fb3c8;
+}
