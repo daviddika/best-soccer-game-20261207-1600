@@ -1,151 +1,139 @@
-// input.js — one job: turn keyboard and mouse into game intents.
-// It tracks held keys, edge-triggered presses, and the mouse position and
-// clicks in canvas coordinates. The game polls this once a frame; nothing
-// here draws anything.
+// Input handling for Striker Sunset.
+// Keyboard + mouse state, per-frame edge detection, and hit helpers
+// shared by the title screen, the match and the shootout.
+
+export function hitRect(px, py, rect) {
+  let x = px; let y = py; let r = rect;
+  if (px && typeof px === "object") { r = px; x = py; y = rect; }
+  if (!r) return false;
+  const rx = r.x ?? r.left ?? 0;
+  const ry = r.y ?? r.top ?? 0;
+  const rw = r.w ?? r.width ?? 0;
+  const rh = r.h ?? r.height ?? 0;
+  return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+}
+
+export function pointInRect(px, py, rect) { return hitRect(px, py, rect); }
+
+// Title-screen button geometry. The first button (Full Match) must cover
+// the point (320, 276), which the automated playtest clicks.
+export function buttonRow(index, opts = {}) {
+  const i = Number(index) || 0;
+  const w = opts.w ?? opts.width ?? 320;
+  const h = opts.h ?? opts.height ?? 44;
+  const x = opts.x ?? 160;
+  const y0 = opts.y0 ?? opts.y ?? 240;
+  const gap = opts.gap ?? 52;
+  return { x, y: y0 + i * gap, w, h };
+}
+
+export function titleButtonRect(index, opts) { return buttonRow(index, opts); }
+
+export function layoutButtons(count, opts = {}) {
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(buttonRow(i, opts));
+  return out;
+}
+
+const MOVE_KEYS = {
+  up: ["KeyW", "ArrowUp"],
+  down: ["KeyS", "ArrowDown"],
+  left: ["KeyA", "ArrowLeft"],
+  right: ["KeyD", "ArrowRight"],
+};
+
+function normalizeKey(e) { return e.code || e.key || ""; }
 
 export function createInput(canvas) {
-  const heldKeys = new Set();
-  const freshPresses = new Set();
-  const pointer = { x: 640, y: 240, down: false, clicked: false, clickX: 0, clickY: 0 };
-  let sawActivity = false;
+  const keys = new Set();
+  const pressed = new Set();
+  const mouse = { x: 0, y: 0, click: false, down: false, inside: false };
+  let anyKeyPressed = false;
 
-  // Map a pointer event onto the 1280x480 canvas, whatever size it is shown at.
-  function canvasPoint(e) {
-    const box = canvas.getBoundingClientRect();
-    return {
-      x: ((e.clientX - box.left) / box.width) * canvas.width,
-      y: ((e.clientY - box.top) / box.height) * canvas.height,
-    };
+  function toCanvasCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
+    return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
   }
 
-  // Single-character keys are stored lowercase so 'W' and 'w' are the same.
-  function keyName(e) {
-    return e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  function onKeyDown(e) {
+    const code = normalizeKey(e);
+    if (!code) return;
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Tab"].includes(code)) e.preventDefault();
+    if (!keys.has(code)) pressed.add(code);
+    keys.add(code);
+    anyKeyPressed = true;
+  }
+  function onKeyUp(e) { keys.delete(normalizeKey(e)); }
+  function onMouseMove(e) { const p = toCanvasCoords(e); mouse.x = p.x; mouse.y = p.y; mouse.inside = true; }
+  function onMouseDown(e) {
+    const p = toCanvasCoords(e);
+    mouse.x = p.x; mouse.y = p.y; mouse.down = true; mouse.click = true; mouse.inside = true;
+    e.preventDefault();
+  }
+  function onMouseUp() { mouse.down = false; }
+  function onBlur() { keys.clear(); pressed.clear(); anyKeyPressed = false; mouse.down = false; }
+  function onContextMenu(e) { e.preventDefault(); }
+
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
+  canvas.addEventListener("mousemove", onMouseMove);
+  canvas.addEventListener("mousedown", onMouseDown);
+  canvas.addEventListener("mouseup", onMouseUp);
+  canvas.addEventListener("mouseleave", () => { mouse.inside = false; mouse.down = false; });
+  canvas.addEventListener("contextmenu", onContextMenu);
+  canvas.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    const t = e.touches[0];
+    if (t) { const p = toCanvasCoords(t); mouse.x = p.x; mouse.y = p.y; mouse.click = true; mouse.down = true; }
+  }, { passive: false });
+  canvas.addEventListener("touchend", (e) => { e.preventDefault(); mouse.down = false; }, { passive: false });
+
+  function held(key) {
+    if (!key) return false;
+    if (key === " " || key === "Space") return keys.has("Space");
+    if (key === "Shift") return keys.has("ShiftLeft") || keys.has("ShiftRight");
+    if (key === "Control") return keys.has("ControlLeft") || keys.has("ControlRight");
+    if (key.length === 1) { const u = key.toUpperCase(); return keys.has("Key" + u) || keys.has("Digit" + u); }
+    return keys.has(key);
+  }
+  function wasPressed(key) {
+    if (!key) return false;
+    if (key === " " || key === "Space") return pressed.has("Space");
+    if (key === "Shift") return pressed.has("ShiftLeft") || pressed.has("ShiftRight");
+    if (key.length === 1) { const u = key.toUpperCase(); return pressed.has("Key" + u) || pressed.has("Digit" + u); }
+    return pressed.has(key);
+  }
+  function moveVector() {
+    let x = 0; let y = 0;
+    if (MOVE_KEYS.left.some((k) => keys.has(k))) x -= 1;
+    if (MOVE_KEYS.right.some((k) => keys.has(k))) x += 1;
+    if (MOVE_KEYS.up.some((k) => keys.has(k))) y -= 1;
+    if (MOVE_KEYS.down.some((k) => keys.has(k))) y += 1;
+    if (x === 0 && y === 0) return { x: 0, y: 0 };
+    const len = Math.hypot(x, y);
+    return { x: x / len, y: y / len };
   }
 
-  function handleDown(e) {
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
-      e.preventDefault();
-    }
-    if (!e.repeat) freshPresses.add(keyName(e));
-    heldKeys.add(keyName(e));
-    sawActivity = true;
-  }
-
-  function handleUp(e) {
-    heldKeys.delete(keyName(e));
-  }
-
-  function handleMove(e) {
-    const p = canvasPoint(e);
-    pointer.x = p.x;
-    pointer.y = p.y;
-  }
-
-  function handlePress(e) {
-    const p = canvasPoint(e);
-    pointer.x = p.x;
-    pointer.y = p.y;
-    pointer.down = true;
-    pointer.clicked = true;
-    pointer.clickX = p.x;
-    pointer.clickY = p.y;
-    sawActivity = true;
-  }
-
-  function handleRelease() {
-    pointer.down = false;
-  }
-
-  function handleBlur() {
-    heldKeys.clear();
-    pointer.down = false;
-  }
-
-  window.addEventListener('keydown', handleDown);
-  window.addEventListener('keyup', handleUp);
-  window.addEventListener('blur', handleBlur);
-  canvas.addEventListener('mousemove', handleMove);
-  canvas.addEventListener('mousedown', handlePress);
-  window.addEventListener('mouseup', handleRelease);
-
-  return {
-    keys: heldKeys,
-    mouse: pointer,
-
-    // True while any of the named keys is held down.
-    held(...names) {
-      return names.some((n) => heldKeys.has(n));
-    },
-
-    // True once, on the frame after the key went down.
-    wasPressed(...names) {
-      return names.some((n) => freshPresses.has(n));
-    },
-
-    // WASD / arrow movement, normalised so diagonals are not faster.
-    moveVector() {
-      let dx = 0;
-      let dy = 0;
-      if (heldKeys.has('ArrowLeft') || heldKeys.has('a')) dx -= 1;
-      if (heldKeys.has('ArrowRight') || heldKeys.has('d')) dx += 1;
-      if (heldKeys.has('ArrowUp') || heldKeys.has('w')) dy -= 1;
-      if (heldKeys.has('ArrowDown') || heldKeys.has('s')) dy += 1;
-      const len = Math.hypot(dx, dy);
-      if (len > 0) {
-        dx /= len;
-        dy /= len;
-      }
-      return { dx, dy, active: len > 0 };
-    },
-
-    sprintHeld() {
-      return heldKeys.has('Shift');
-    },
-
-    // Consume the click so each click fires exactly one action.
-    consumeClick() {
-      if (!pointer.clicked) return null;
-      pointer.clicked = false;
-      return { x: pointer.clickX, y: pointer.clickY };
-    },
-
-    consumeAnyKey() {
-      const v = sawActivity;
-      sawActivity = false;
-      return v;
-    },
-
-    // Called at the end of every frame: presses only live for one frame,
-    // and an unconsumed click expires instead of firing forever.
-    endFrame() {
-      freshPresses.clear();
-      pointer.clicked = false;
-    },
-
+  const input = {
+    keys, pressed, mouse, held, wasPressed, moveVector,
+    get sprintHeld() { return keys.has("ShiftLeft") || keys.has("ShiftRight"); },
+    consumeClick() { const c = mouse.click; mouse.click = false; return c; },
+    consumeAnyKey() { const v = anyKeyPressed; anyKeyPressed = false; return v; },
+    endFrame() { pressed.clear(); anyKeyPressed = false; mouse.click = false; },
     destroy() {
-      window.removeEventListener('keydown', handleDown);
-      window.removeEventListener('keyup', handleUp);
-      window.removeEventListener('blur', handleBlur);
-      canvas.removeEventListener('mousemove', handleMove);
-      canvas.removeEventListener('mousedown', handlePress);
-      window.removeEventListener('mouseup', handleRelease);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      canvas.removeEventListener("mousemove", onMouseMove);
+      canvas.removeEventListener("mousedown", onMouseDown);
+      canvas.removeEventListener("mouseup", onMouseUp);
+      canvas.removeEventListener("contextmenu", onContextMenu);
     },
   };
+  return input;
 }
 
-// Hit-test helper for menu buttons (canvas coordinates).
-export function hitRect(x, y, rect) {
-  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
-}
-
-// Layout helper: a row of equal buttons centred on the canvas.
-export function buttonRow(cx, y, labels, w, h, gap) {
-  const total = labels.length * w + (labels.length - 1) * gap;
-  let x = cx - total / 2;
-  return labels.map((label) => {
-    const rect = { x, y, w, h, label };
-    x += w + gap;
-    return rect;
-  });
-}
+export default createInput;

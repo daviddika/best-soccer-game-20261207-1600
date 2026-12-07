@@ -1,215 +1,262 @@
-// ai.js — what every player who is not user-controlled does. Teammates
-// hold their shape, make runs and chase when defending; opponents press,
-// pass and shoot; keepers guard their line and dive at shots.
+// Striker Sunset — teammate and opponent intelligence.
+//
+// Pure helpers (formation spots, pass picking, keeper positioning) plus the
+// per-frame AI updater that drives every non-controlled player, the away
+// side's passing / shooting / tackling, and keeper dives.
 
 import { PITCH } from './config.js';
-import { clamp, dist, angleTo } from './random.js';
-import { PLAYER_RADIUS, kickBall, movePlayer, nearestPlayer } from './physics.js';
 
-export function formationSpot(player, ball, attackingRight) {
-  // A formation spot slides with the ball: the shape pushes up the pitch
-  // when attacking and drops when defending.
-  const fx = (player.homeX - 0.5) * (PITCH.right - PITCH.left);
-  const fy = (player.homeY - 0.5) * (PITCH.bottom - PITCH.top);
-  const ballShift = (ball.x - PITCH.centerX) / (PITCH.right - PITCH.left);
-  const shift = attackingRight ? ballShift * 130 : -ballShift * 130;
-  const cx = PITCH.centerX + fx + shift;
-  const cy = PITCH.centerY + fy + (ball.y - PITCH.centerY) * 0.18;
-  return { x: clamp(cx, PITCH.left, PITCH.right), y: clamp(cy, PITCH.top, PITCH.bottom) };
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function goalDirection(team) {
+  return team === 'home' ? 1 : -1;
 }
 
-function guidePlayer(p, tx, ty, dt, speedScale, sprint) {
-  const dx = tx - p.x;
-  const dy = ty - p.y;
-  const d = Math.hypot(dx, dy);
-  if (d < 4) {
-    p.vx *= 0.85;
-    p.vy *= 0.85;
-    return;
-  }
-  const ease = (speedScale || 1) * (d < 26 ? d / 26 : 1);
-  movePlayer(p, dx, dy, dt, sprint && d > 90);
-  // Ease off when close so players do not orbit their spot.
-  if (ease < 1) {
-    p.vx *= ease;
-    p.vy *= ease;
-  }
+// Where a player should stand: their formation spot (homeX / homeY as
+// fractions of the pitch) sliding toward the ball. Forwards chase the ball
+// hardest, defenders hold their shape, keepers barely move off their line.
+export function formationSpot(player, ball, pitch) {
+  const p = pitch || PITCH;
+  const bx = ball && typeof ball.x === 'number' ? ball.x : p.cx;
+  const by = ball && typeof ball.y === 'number' ? ball.y : p.cy;
+  const baseX = p.left + player.homeX * (p.right - p.left);
+  const baseY = p.top + player.homeY * (p.bottom - p.top);
+  const pull =
+    player.pos === 'FW' ? 0.45 : player.pos === 'MF' ? 0.35 : player.pos === 'DF' ? 0.22 : 0.06;
+  return {
+    x: clamp(baseX + (bx - baseX) * pull, p.left + 10, p.right - 10),
+    y: clamp(baseY + (by - baseY) * pull, p.top + 10, p.bottom - 10),
+  };
 }
 
-export function updateKeeper(keeper, ball, dt, difficulty, upgrades) {
-  // Keepers shuffle along their line, tracking the ball's angle, and dive
-  // when a fast ball is heading at the goal.
-  const goalX = keeper.team === 'home' ? PITCH.left + 4 : PITCH.right - 4;
-  const lineY = clamp(
-    PITCH.centerY + (ball.y - PITCH.centerY) * 0.42,
-    PITCH.goalTop + 12,
-    PITCH.goalBottom - 12,
-  );
-  const ballSpeed = Math.hypot(ball.vx, ball.vy);
-  const headingAtGoal =
-    ball.owner === null &&
-    ballSpeed > 260 &&
-    ((keeper.team === 'home' && ball.vx < -40 && ball.x < PITCH.centerX) ||
-      (keeper.team === 'away' && ball.vx > 40 && ball.x > PITCH.centerX));
-  if (headingAtGoal && keeper.dive <= 0) {
-    // Reaction time shrinks with keeper skill; a dive may still miss.
-    const skill = difficulty.keeperSkill + (keeper.upgrades.wall || 0) * 0.05;
-    keeper.dive = 0.55;
-    keeper.diveDir = ball.y > keeper.y ? 1 : -1;
-    keeper.diveSkill = skill;
-  }
-  if (keeper.dive > 0) {
-    const diveSpeed = 300 + (keeper.upgrades.wall || 0) * 30;
-    keeper.y = clamp(keeper.y + keeper.diveDir * diveSpeed * dt, PITCH.goalTop - 4, PITCH.goalBottom + 4);
-    keeper.x = goalX + (keeper.team === 'home' ? -4 : 4);
-    return;
-  }
-  const dx = goalX - keeper.x;
-  const dy = lineY - keeper.y;
-  movePlayer(keeper, dx, dy, dt, false);
-}
-
-export function updateOutfieldAI(p, state, dt) {
-  const { ball, players, difficulty, rng } = state;
-  const myTeam = p.team;
-  const carrier = players.find((q) => q.hasBall);
-  const weHaveIt = carrier && carrier.team === myTeam;
-  const oppGoalX = myTeam === 'home' ? PITCH.right : PITCH.left;
-  const attackingRight = myTeam === 'home';
-
-  // --- defending: the nearest two press the carrier, the rest drop back.
-  if (carrier && !weHaveIt) {
-    const d = dist(p.x, p.y, carrier.x, carrier.y);
-    const rank = players
-      .filter((q) => q.team === myTeam && q.pos !== 'GK')
-      .map((q) => ({ q, d: dist(q.x, q.y, carrier.x, carrier.y) }))
-      .sort((a, b) => a.d - b.d)
-      .findIndex((e) => e.q === p);
-    if (rank === 0 || rank === 1) {
-      // Press: run at the carrier, slightly ahead of the ball's path.
-      const lead = 0.12;
-      const tx = carrier.x + carrier.vx * lead;
-      const ty = carrier.y + carrier.vy * lead;
-      guidePlayer(p, tx, ty, dt, difficulty.aiSpeed, true);
-      // Tackle: a lunging steal when close and the dice agree.
-      if (d < PLAYER_RADIUS + 14 && p.tackleCooldown <= 0 && rng.chance(difficulty.tackle * dt * 2.4)) {
-        p.tackleCooldown = 1.1;
-        state.events.push({ type: 'tackle', x: p.x, y: p.y, t: 0 });
-        if (rng.chance(0.55)) {
-          state.stealBall(p, carrier);
-        }
-      }
-      return;
-    }
-    const spot = formationSpot(p, ball, attackingRight);
-    guidePlayer(p, spot.x, spot.y, dt, difficulty.aiSpeed * 0.9, false);
-    return;
-  }
-
-  // --- we have the ball: support runs, and the carrier dribbles or passes.
-  if (weHaveIt) {
-    if (carrier === p) {
-      aiCarrier(p, state, dt);
-      return;
-    }
-    // Off the ball: push up into space, ahead of the carrier.
-    const spot = formationSpot(p, ball, attackingRight);
-    const forward = attackingRight ? 46 : -46;
-    const tx = clamp(spot.x + forward, PITCH.left, PITCH.right);
-    const ty = clamp(spot.y + (rng.chance(0.002) ? rng.range(-30, 30) : 0), PITCH.top, PITCH.bottom);
-    guidePlayer(p, tx, ty, dt, difficulty.aiSpeed * 0.95, false);
-    return;
-  }
-
-  // --- loose ball: the nearest player on each side chases it.
-  const rank = players
-    .filter((q) => q.team === myTeam && q.pos !== 'GK')
-    .map((q) => ({ q, d: dist(q.x, q.y, ball.x, ball.y) }))
-    .sort((a, b) => a.d - b.d)
-    .findIndex((e) => e.q === p);
-  if (rank === 0) {
-    guidePlayer(p, ball.x, ball.y, dt, difficulty.aiSpeed, true);
-  } else {
-    const spot = formationSpot(p, ball, attackingRight);
-    guidePlayer(p, spot.x, spot.y, dt, difficulty.aiSpeed * 0.9, false);
-  }
-}
-
-function aiCarrier(p, state, dt) {
-  const { ball, players, difficulty, rng } = state;
-  const oppGoalX = p.team === 'home' ? PITCH.right : PITCH.left;
-  const oppGoalY = PITCH.centerY;
-  const goalDist = dist(p.x, p.y, oppGoalX, oppGoalY);
-  const nearestDef = players
-    .filter((q) => q.team !== p.team && q.pos !== 'GK')
-    .reduce((best, q) => {
-      const d = dist(p.x, p.y, q.x, q.y);
-      return d < best.d ? { q, d } : best;
-    }, { q: null, d: Infinity });
-
-  // Shoot when close and the angle is open.
-  if (goalDist < 260 && p.kickCooldown <= 0 && rng.chance(difficulty.aiReact * dt * 1.6)) {
-    const aimY = oppGoalY + rng.range(-46, 46) + (rng.chance(difficulty.passError) ? rng.range(-30, 30) : 0);
-    const power = 430 + rng.range(0, 140) + (p.upgrades.strike || 0) * 30;
-    const ang = angleTo(p.x, p.y, oppGoalX, aimY);
-    state.shoot(p, ang, power, rng.range(60, 170));
-    return;
-  }
-
-  // Pass when pressed or when a teammate is clearly better placed.
-  const mate = bestPassTarget(p, players, rng);
-  const pressured = nearestDef.d < 46;
-  if (mate && p.kickCooldown <= 0 && (pressured ? rng.chance(difficulty.aiReact * dt * 2.2) : rng.chance(dt * 0.25))) {
-    state.passBall(p, mate);
-    return;
-  }
-
-  // Otherwise dribble toward goal, veering away from the nearest defender.
-  let tx = oppGoalX;
-  let ty = oppGoalY + (p.y < PITCH.centerY ? 40 : -40);
-  if (nearestDef.q && nearestDef.d < 70) {
-    const away = angleTo(nearestDef.q.x, nearestDef.q.y, p.x, p.y);
-    tx = p.x + Math.cos(away) * 60 + (oppGoalX > p.x ? 60 : -60);
-    ty = p.y + Math.sin(away) * 60;
-  }
-  guidePlayer(p, tx, ty, dt, difficulty.aiSpeed * 0.92, nearestDef.d > 120);
-}
-
-export function bestPassTarget(carrier, players, rng) {
-  // The teammate furthest upfield who is not tightly marked.
-  const mates = players.filter((q) => q.team === carrier.team && q !== carrier && q.pos !== 'GK');
+// Best teammate to pass to: furthest ahead toward the opponents' goal,
+// open (far from the nearest opponent), not too far away, with a little
+// randomness so the same pass is not picked every time.
+export function pickPassTarget(carrier, players, rng) {
+  const dir = goalDirection(carrier.team);
+  const mates = players.filter((p) => p.team === carrier.team && p !== carrier && p.pos !== 'GK');
+  if (mates.length === 0) return null;
   let best = null;
   let bestScore = -Infinity;
-  for (const m of mates) {
-    const forward = carrier.team === 'home' ? m.x - carrier.x : carrier.x - m.x;
-    const mark = players
-      .filter((q) => q.team !== carrier.team && q.pos !== 'GK')
-      .reduce((min, q) => Math.min(min, dist(m.x, m.y, q.x, q.y)), Infinity);
-    const score = forward * 1.4 + mark - dist(carrier.x, carrier.y, m.x, m.y) * 0.35 + rng.range(0, 18);
+  for (const mate of mates) {
+    const forward = (mate.x - carrier.x) * dir;
+    const dist = Math.hypot(mate.x - carrier.x, mate.y - carrier.y) || 1;
+    let nearestFoe = Infinity;
+    for (const other of players) {
+      if (other.team === carrier.team) continue;
+      nearestFoe = Math.min(nearestFoe, Math.hypot(other.x - mate.x, other.y - mate.y));
+    }
+    const openness = Math.min(nearestFoe, 220) / 220;
+    const score = forward * 1.4 + openness * 160 - dist * 0.25 + (rng ? rng() * 40 : 0);
     if (score > bestScore) {
       bestScore = score;
-      best = m;
+      best = mate;
     }
   }
   return best;
 }
 
-export function shootoutKeeperDive(keeper, targetY, rng, difficulty) {
-  // The keeper guesses a side; better keepers guess right more often.
-  const skill = difficulty.keeperSkill;
-  const guess = rng.chance(skill)
-    ? targetY
-    : PITCH.centerY + rng.sign() * rng.range(30, 70);
-  keeper.dive = 0.6;
-  keeper.diveDir = guess > keeper.y ? 1 : -1;
-  keeper.diveTarget = guess;
-  return guess;
+// Where the keeper should stand: on the goal line, shading toward the
+// ball's height so the near post is covered.
+export function keeperPosition(keeper, ball, pitch) {
+  const p = pitch || PITCH;
+  const goalX = keeper.team === 'home' ? p.left + 8 : p.right - 8;
+  const by = ball && typeof ball.y === 'number' ? ball.y : p.cy;
+  const y = clamp(p.cy + (by - p.cy) * 0.55, p.goalTop + 12, p.goalBottom - 12);
+  return { x: goalX, y };
 }
 
-export function pickControlled(players, team, ball) {
-  // The user controls the teammate nearest the ball (outfield only).
-  const outfield = players.filter((p) => p.team === team && p.pos !== 'GK');
-  const carrier = outfield.find((p) => p.hasBall);
-  if (carrier) return carrier;
-  return nearestPlayer(outfield, ball.x, ball.y);
+function moveToward(player, tx, ty, dt, mult = 1) {
+  const dx = tx - player.x;
+  const dy = ty - player.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 2) {
+    player.vx = 0;
+    player.vy = 0;
+    return;
+  }
+  const step = player.speed * mult * dt;
+  const nx = dx / d;
+  const ny = dy / d;
+  if (d <= step) {
+    player.x = tx;
+    player.y = ty;
+    player.vx = 0;
+    player.vy = 0;
+  } else {
+    player.x += nx * step;
+    player.y += ny * step;
+    player.vx = nx * player.speed * mult;
+    player.vy = ny * player.speed * mult;
+  }
+  player.facing = Math.atan2(dy, dx);
+  if (mult > 1) {
+    player.stamina = Math.max(0, (player.stamina ?? 100) - 9 * dt);
+    player.sprinting = true;
+  } else {
+    player.stamina = Math.min(100, (player.stamina ?? 100) + 6 * dt);
+    player.sprinting = false;
+  }
+}
+
+function launchBall(match, from, tx, ty, speed, opts = {}) {
+  const ball = match.ball;
+  const dx = tx - ball.x;
+  const dy = ty - ball.y;
+  const d = Math.hypot(dx, dy) || 1;
+  ball.vx = (dx / d) * speed;
+  ball.vy = (dy / d) * speed;
+  ball.vz = opts.lift || 0;
+  ball.spin = opts.spin || 0;
+  ball.owner = null;
+  from.hasBall = false;
+  ball.lastTouch = from;
+  ball.shot = !!opts.shot;
+  ball.flying = !!opts.shot;
+  ball.intended = { x: tx, y: ty };
+  ball.saved = false;
+  ball.scored = false;
+}
+
+function nearestOpponentTo(player, players, team) {
+  let best = null;
+  let bestD = Infinity;
+  for (const other of players) {
+    if (other.team === team) continue;
+    const d = Math.hypot(other.x - player.x, other.y - player.y);
+    if (d < bestD) {
+      bestD = d;
+      best = other;
+    }
+  }
+  return { player: best, dist: bestD };
+}
+
+// Per-frame AI. match.controlled (set by the app) is the human-driven home
+// player and is left alone; everyone else is driven here.
+export function updateAI(match, dt) {
+  const pitch = match.pitch || PITCH;
+  const ball = match.ball;
+  const rng = match.rng || Math.random;
+  const controlled = match.controlled || null;
+  const players = match.players || [...(match.homePlayers || []), ...(match.awayPlayers || [])];
+
+  for (const p of players) {
+    p.kickCooldown = Math.max(0, (p.kickCooldown || 0) - dt);
+    p.tackleCooldown = Math.max(0, (p.tackleCooldown || 0) - dt);
+    if (p.dive > 0) p.dive = Math.max(0, p.dive - dt);
+  }
+
+  // Loose-ball pickup: a slow ball next to a player is collected.
+  if (!ball.owner) {
+    const speed = Math.hypot(ball.vx || 0, ball.vy || 0);
+    if (speed < 60) {
+      let best = null;
+      let bestD = 24;
+      for (const p of players) {
+        const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+        }
+      }
+      if (best) {
+        ball.owner = best;
+        ball.lastTouch = best;
+        best.hasBall = true;
+        ball.vx = 0;
+        ball.vy = 0;
+        ball.flying = false;
+        ball.shot = false;
+      }
+    }
+  }
+
+  for (const p of players) {
+    if (p === controlled) continue;
+    const isKeeper = p.pos === 'GK';
+
+    if (isKeeper) {
+      // Dive at a live shot heading for this keeper's goal.
+      const goalX = p.team === 'home' ? pitch.left : pitch.right;
+      const headingHere =
+        ball.shot && ball.flying && Math.sign(ball.vx || 0) === (p.team === 'home' ? -1 : 1);
+      if (headingHere && Math.abs(ball.x - goalX) < 300 && (p.dive || 0) <= 0) {
+        p.dive = 0.45;
+        p.diveDir = (ball.intended?.y ?? ball.y) >= p.y ? 1 : -1;
+      }
+      if ((p.dive || 0) > 0) {
+        p.y = clamp(p.y + p.diveDir * 420 * dt, pitch.goalTop + 6, pitch.goalBottom - 6);
+        p.x = goalX + (p.team === 'home' ? 8 : -8);
+      } else {
+        const spot = keeperPosition(p, ball, pitch);
+        moveToward(p, spot.x, spot.y, dt, 0.9);
+      }
+      continue;
+    }
+
+    if (ball.owner === p) {
+      // On the ball: away players shoot when close, pass when pressed.
+      const dir = goalDirection(p.team);
+      const goalX = dir === 1 ? pitch.right : pitch.left;
+      const distGoal = Math.abs(goalX - p.x);
+      const press = nearestOpponentTo(p, players, p.team);
+      if (p.team === 'away') {
+        if (distGoal < 330 && (p.kickCooldown || 0) <= 0) {
+          const aimY = pitch.goalTop + 24 + rng() * (pitch.goalBottom - pitch.goalTop - 48);
+          launchBall(match, p, goalX, aimY, 540 + rng() * 140, { shot: true, lift: 40 });
+          p.kickCooldown = 1.2;
+          match.stats.shotsAway = (match.stats.shotsAway || 0) + 1;
+        } else if ((press.dist < 70 || rng() < 0.02) && (p.kickCooldown || 0) <= 0) {
+          const target = pickPassTarget(p, players, rng);
+          if (target) {
+            launchBall(match, p, target.x, target.y, 400, { lift: 10 });
+            p.kickCooldown = 0.9;
+            match.stats.passesAway = (match.stats.passesAway || 0) + 1;
+          }
+        }
+        // Dribble upfield while holding the ball.
+        moveToward(p, p.x + dir * 60, p.y, dt, 0.55);
+      } else {
+        // A home teammate somehow has the ball (kickoff, loose ball):
+        // lay it off quickly to the best runner.
+        const target = pickPassTarget(p, players, rng);
+        if (target && (p.kickCooldown || 0) <= 0) {
+          launchBall(match, p, target.x, target.y, 380, { lift: 10 });
+          p.kickCooldown = 1;
+          match.stats.passesHome = (match.stats.passesHome || 0) + 1;
+        }
+      }
+      continue;
+    }
+
+    // Off the ball.
+    if (p.team === 'away' && ball.owner && ball.owner.team === 'home') {
+      // Press: the two nearest away players chase the carrier.
+      const distToBall = Math.hypot(p.x - ball.x, p.y - ball.y);
+      const away = players.filter((q) => q.team === 'away' && q.pos !== 'GK');
+      const sorted = [...away].sort(
+        (a, b) => Math.hypot(a.x - ball.x, a.y - ball.y) - Math.hypot(b.x - ball.x, b.y - ball.y),
+      );
+      if (sorted[0] === p || sorted[1] === p) {
+        const sprint = distToBall > 90 && (p.stamina ?? 100) > 25;
+        moveToward(p, ball.x, ball.y, dt, sprint ? 1.35 : 1);
+        // Tackle when right on the carrier.
+        if (distToBall < 26 && (p.tackleCooldown || 0) <= 0 && rng() < dt * 1.4) {
+          const carrier = ball.owner;
+          ball.owner = p;
+          ball.lastTouch = p;
+          p.hasBall = true;
+          carrier.hasBall = false;
+          ball.vx = 0;
+          ball.vy = 0;
+          p.tackleCooldown = 1;
+          match.stats.tacklesAway = (match.stats.tacklesAway || 0) + 1;
+        }
+        continue;
+      }
+    }
+    const spot = formationSpot(p, ball, pitch);
+    moveToward(p, spot.x, spot.y, dt, 0.95);
+  }
 }

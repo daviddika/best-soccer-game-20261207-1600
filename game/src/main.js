@@ -1,1077 +1,1243 @@
-// main.js — the wiring. The game loop, the screens (title, match,
-// shootout, tournament, shop, full time, champion, help, pause, drill
-// select and drill), player control (keyboard + mouse), particles, crowd
-// reactions and the staged screenshot states. The rules live in match.js,
-// the drawing in render.js, the brains in ai.js.
+// Striker Sunset — orchestrator.
+//
+// Owns the app state, the title and settings screens, the match loop
+// (input, controlled player, passing, shooting, tackling, switching,
+// pausing), the shootout flow, the tournament flow, drill select and drill
+// play, the shop, the help and pause overlays, the full-time report screen
+// and the frame loop. It draws through the render module and plays sounds
+// through the audio module. The app object is exposed as window.__game
+// and the input object as window.__input.
 
-import { PITCH, TEAMS, FORMATION_NAMES, DIFFICULTIES, WEATHER, HELP_LINES, MENU_TIPS, UPGRADES, teamById, difficultyById, weatherById } from './config.js';
-import { makeRng, clamp } from './random.js';
-import { createAudio } from './audio.js';
-import { createInput, hitRect, buttonRow } from './input.js';
-import { createMatchState, createShootout, shootoutKick, updateShootout, updateMatch, passBall, shootBall, stealBall, clockText, comment, createTournament, tournamentNextMatch, recordTournamentResult, buyUpgrade } from './match.js';
-import { bestPassTarget, pickControlled, updateKeeper, updateOutfieldAI } from './ai.js';
-import { dribbleBall, movePlayer, nearestPlayer, PLAYER_RADIUS } from './physics.js';
-import { createDrill, drillStart, drillShoot, drillPass, updateDrill, DRILLS } from './drills.js';
-import { createTactics, cycleMentality, cyclePressing, applyTiredLegsRule, tacticsSummary, teamTalk, tacticsVerdict } from './tactics.js';
-import { buildReport, createFormBook, recordPlayerGame, seasonSummary } from './report.js';
-import { PLAYER_BIOS, CLUB_HISTORIES, CUP_STORY } from './lore.js';
-import { headToHeadLine, ON_THIS_DAY } from './archive.js';
-import * as R from './render.js';
-import { stageShot } from './shots.js';
+import * as configMod from './config.js';
+import * as randomMod from './random.js';
+import * as physicsMod from './physics.js';
+import * as matchMod from './match.js';
+import * as tacticsMod from './tactics.js';
+import * as renderMod from './render.js';
+import * as audioMod from './audio.js';
+import * as inputMod from './input.js';
+import { updateAI, pickPassTarget } from './ai.js';
+import { DRILLS, createDrill, startDrill, shootDrill, passDrill, updateDrill } from './drills.js';
+import { PAST_FINALS, HEAD_TO_HEAD } from './archive.js';
+import { buildReport } from './report.js';
+import { PLAYER_LORE } from './lore.js';
+import { stageShot, SHOT_NAMES } from './shots.js';
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+// ---------------------------------------------------------------------------
+// Shared config and cross-module fallbacks. The named exports below are the
+// shared-design contract; the fallbacks only cover naming differences so a
+// missing optional piece degrades loudly and clearly instead of silently.
+// ---------------------------------------------------------------------------
 
-const audio = createAudio();
-const input = createInput(canvas);
+const PITCH = configMod.PITCH;
+const CLUBS = configMod.CLUBS || configMod.TEAMS || configMod.SQUADS || [];
+const DIFFICULTIES = configMod.DIFFICULTIES || [
+  { id: 'amateur', name: 'Amateur' },
+  { id: 'pro', name: 'Pro' },
+  { id: 'legend', name: 'Legend' },
+];
+const FORMATIONS = (() => {
+  // The config lists formations as an object keyed by id (with a
+  // FORMATION_NAMES list); normalise to an [{id, name}] array so idOf()
+  // and the settings cycler work on it.
+  const f = configMod.FORMATIONS;
+  if (Array.isArray(f)) return f;
+  if (f && typeof f === 'object') {
+    const names = configMod.FORMATION_NAMES || Object.keys(f);
+    return names.map((id) => ({ id, name: id }));
+  }
+  return [
+    { id: '2-3-1', name: '2-3-1' },
+    { id: '3-2-1', name: '3-2-1' },
+    { id: '2-2-2', name: '2-2-2' },
+    { id: '1-3-2', name: '1-3-2' },
+  ];
+})();
+const WEATHERS = configMod.WEATHERS || configMod.WEATHER || configMod.WEATHER_VARIANTS || configMod.WEATHER_TYPES || [
+  { id: 'day', name: 'Day' },
+  { id: 'sunset', name: 'Sunset' },
+  { id: 'night', name: 'Night' },
+];
 
-const app = {
-  state: {
-    screen: 'title', // title | match | shootout | tournament | shop | fulltime | champion | help | pause | drillSelect | drill
-    prevScreen: 'title',
+const createRng = (() => {
+  const base =
+    randomMod.createRng ||
+    randomMod.makeRng ||
+    randomMod.mulberry32 ||
+    ((seed) => {
+      let s = (seed >>> 0) || 1;
+      return () => {
+        s |= 0;
+        s = (s + 0x6d2b79f5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    });
+  // The random module returns an object {next, range, ...}; the match code
+  // calls rng.next() while the AI and drills call rng() directly, so return
+  // a callable function that also carries the object's methods.
+  return (seed) => {
+    const r = base(seed);
+    if (typeof r === 'function') {
+      if (!r.next) r.next = r;
+      return r;
+    }
+    const fn = (...args) => r.next(...args);
+    fn.next = r.next.bind(r);
+    if (typeof r.range === 'function') fn.range = r.range.bind(r);
+    if (typeof r.int === 'function') fn.int = r.int.bind(r);
+    if (typeof r.pick === 'function') fn.pick = r.pick.bind(r);
+    fn.random = fn.next;
+    fn.seed = r.seed;
+    return fn;
+  };
+})();
+
+const updateBall =
+  physicsMod.updateBall ||
+  physicsMod.stepBall ||
+  ((ball, dt) => {
+    ball.x += (ball.vx || 0) * dt;
+    ball.y += (ball.vy || 0) * dt;
+    ball.z = Math.max(0, (ball.z || 0) + (ball.vz || 0) * dt - 240 * dt * dt);
+    const damp = Math.max(0, 1 - 1.6 * dt);
+    ball.vx = (ball.vx || 0) * damp;
+    ball.vy = (ball.vy || 0) * damp;
+  });
+
+const createMatch = matchMod.createMatch;
+const updateMatch = matchMod.updateMatch;
+const render = renderMod.render || renderMod.draw;
+
+// The audio module exports a `sound` object (goalCheer, kick, whistle,
+// save, click, coin, ...) rather than playSound/setMuted/initAudio, so
+// adapt the event names to its method names. Audio stays best-effort.
+const SOUND_MAP = { goal: 'goalCheer', tackle: 'thud' };
+function callSound(name, ...args) {
+  const s = audioMod.sound || audioMod.default;
+  if (!s) return;
+  const fn = SOUND_MAP[name] || name;
+  if (typeof s[fn] === 'function') {
+    try {
+      s[fn](...args);
+    } catch {
+      // Audio is best-effort; never break the game loop.
+    }
+  }
+}
+const playSound = audioMod.playSound || ((name, ...args) => callSound(name, ...args));
+const setMuted =
+  audioMod.setMuted ||
+  ((m) => {
+    const s = audioMod.sound || audioMod.default;
+    if (s && typeof s.setMuted === 'function') {
+      try {
+        s.setMuted(m);
+      } catch {
+        // Best-effort.
+      }
+    }
+  });
+const initAudio =
+  audioMod.initAudio ||
+  (() => {
+    const s = audioMod.sound || audioMod.default;
+    if (s && typeof s.unlock === 'function') {
+      try {
+        s.unlock();
+      } catch {
+        // Best-effort.
+      }
+    }
+  });
+
+const MENTALITIES = tacticsMod.MENTALITIES || ['Defensive', 'Balanced', 'Attacking'];
+const PRESSING = tacticsMod.PRESSING || tacticsMod.PRESSING_LEVELS || ['Low', 'Medium', 'High'];
+
+// Formation spots (fractions of the pitch) used only if the tactics module
+// does not provide its own applyFormation.
+const FORMATION_SPOTS = {
+  '2-3-1': {
+    GK: [[0.05, 0.5]],
+    DF: [[0.25, 0.28], [0.25, 0.72]],
+    MF: [[0.5, 0.22], [0.5, 0.5], [0.5, 0.78]],
+    FW: [[0.78, 0.5]],
+  },
+  '3-2-1': {
+    GK: [[0.05, 0.5]],
+    DF: [[0.24, 0.2], [0.24, 0.5], [0.24, 0.8]],
+    MF: [[0.52, 0.3], [0.52, 0.7]],
+    FW: [[0.78, 0.5]],
+  },
+  '2-2-2': {
+    GK: [[0.05, 0.5]],
+    DF: [[0.25, 0.3], [0.25, 0.7]],
+    MF: [[0.5, 0.35], [0.5, 0.65]],
+    FW: [[0.76, 0.3], [0.76, 0.7]],
+  },
+  '1-3-2': {
+    GK: [[0.05, 0.5]],
+    DF: [[0.26, 0.5]],
+    MF: [[0.48, 0.22], [0.48, 0.5], [0.48, 0.78]],
+    FW: [[0.76, 0.32], [0.76, 0.68]],
+  },
+};
+
+function applyFormationFallback(players, formationId) {
+  const table = FORMATION_SPOTS[formationId] || FORMATION_SPOTS['2-3-1'];
+  const seen = {};
+  for (const p of players || []) {
+    const list = table[p.pos] || [[0.5, 0.5]];
+    const n = seen[p.pos] || 0;
+    seen[p.pos] = n + 1;
+    const spot = list[Math.min(n, list.length - 1)];
+    // Mirror the spot for the away side, like the match module does.
+    const fx = p.team === 'away' ? 1 - spot[0] : spot[0];
+    p.homeX = fx;
+    p.homeY = spot[1];
+    // Place the player on the spot at once (not only homeX/homeY), so the
+    // formation shows immediately instead of after the next kickoff reset.
+    p.x = PITCH.left + fx * (PITCH.right - PITCH.left);
+    p.y = PITCH.top + spot[1] * (PITCH.bottom - PITCH.top);
+  }
+  return players;
+}
+
+const applyFormation = tacticsMod.applyFormation || applyFormationFallback;
+
+// Minimal keyboard + mouse input, used only if the input module does not
+// provide createInput.
+function localCreateInput(canvas) {
+  const input = { keys: new Set(), mouse: { x: 0, y: 0, down: false } };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', (e) => {
+      input.keys.add(e.code);
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener('keyup', (e) => input.keys.delete(e.code));
+    window.addEventListener('blur', () => input.keys.clear());
+  }
+  if (canvas && canvas.addEventListener) {
+    const track = (e) => {
+      const r = canvas.getBoundingClientRect();
+      input.mouse.x = (e.clientX - r.left) * (canvas.width / Math.max(1, r.width));
+      input.mouse.y = (e.clientY - r.top) * (canvas.height / Math.max(1, r.height));
+    };
+    canvas.addEventListener('mousemove', track);
+    canvas.addEventListener('mousedown', (e) => {
+      track(e);
+      input.mouse.down = true;
+    });
+    canvas.addEventListener('mouseup', () => {
+      input.mouse.down = false;
+    });
+  }
+  return input;
+}
+
+const createInput = inputMod.createInput || localCreateInput;
+
+// ---------------------------------------------------------------------------
+// Small helpers.
+// ---------------------------------------------------------------------------
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const hit = (x, y, r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+const idOf = (entry) => (typeof entry === 'string' ? entry : entry.id || entry.name);
+const labelOf = (entry) => (typeof entry === 'string' ? entry : entry.name || entry.id);
+
+// Clock text: a half lasts 90 clock seconds and shows as 45 minutes.
+export function clockText(match) {
+  if (!match) return '00:00';
+  const mins = (match.half - 1) * 45 + Math.floor((match.clock || 0) / 2);
+  const secs = Math.floor(((match.clock || 0) % 2) * 30);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Screen layout. The title buttons live on the left; the first one, Full
+// Match, covers the point (320, 276). Render reads these rects from app.ui.
+// ---------------------------------------------------------------------------
+
+// Title buttons match the rects the render module draws (buttonRow):
+// y 240 + i*54, so a click on a drawn button always lands on its action.
+export const TITLE_BUTTONS = [
+  { id: 'match', label: 'Full Match', x: 160, y: 240, w: 320, h: 44 },
+  { id: 'shootout', label: 'Penalty Shootout', x: 160, y: 294, w: 320, h: 44 },
+  { id: 'tournament', label: 'Harbor Lights Cup', x: 160, y: 348, w: 320, h: 44 },
+  { id: 'drill', label: 'Practice Ground', x: 160, y: 402, w: 320, h: 44 },
+];
+
+export const SETTING_ROWS = [
+  { key: 'difficulty', label: 'Difficulty', y: 240 },
+  { key: 'formation', label: 'Formation', y: 292 },
+  { key: 'weather', label: 'Weather / Time', y: 344 },
+];
+
+// Shop stock comes from the config (canonical costs: boots 30, strike 40,
+// lungs 25, wall 35, vision 30); the fallback only covers a missing config.
+export const SHOP_ITEMS = (() => {
+  const list = configMod.UPGRADES || configMod.UPGRADE_LIST;
+  if (Array.isArray(list) && list.length > 0) {
+    return list.map((u) => ({ id: u.id, name: u.name, desc: u.desc || u.description || '', cost: u.cost }));
+  }
+  return [
+    { id: 'boots', name: 'Swift Boots', desc: 'Faster running for the whole side', cost: 30 },
+    { id: 'strike', name: 'Strike Training', desc: 'Harder, truer shots', cost: 40 },
+    { id: 'lungs', name: 'Lungs', desc: 'Stamina that lasts the full 90', cost: 25 },
+    { id: 'wall', name: 'Wall Drills', desc: 'Tackles that stick', cost: 35 },
+    { id: 'vision', name: 'Vision', desc: 'Passes that split the defence', cost: 30 },
+  ];
+})();
+
+const FULLTIME_BUTTONS = [
+  { id: 'again', label: 'Play Again', x: 440, y: 412, w: 200, h: 44 },
+  { id: 'title', label: 'Back to Title', x: 660, y: 412, w: 200, h: 44 },
+];
+
+const PAUSE_BUTTONS = [
+  { id: 'resume', label: 'Resume', x: 490, y: 340, w: 300, h: 44 },
+  { id: 'quit', label: 'Quit to Title', x: 490, y: 400, w: 300, h: 44 },
+];
+
+const CONTINUE_BUTTON = { id: 'final', label: 'Continue to the Final', x: 490, y: 420, w: 300, h: 44 };
+const TITLE_BACK_BUTTON = { id: 'title', label: 'Back to Title', x: 490, y: 430, w: 300, h: 44 };
+const DRILL_BACK_BUTTON = { id: 'back', label: 'Back to Practice Ground', x: 440, y: 400, w: 400, h: 44 };
+
+// Drill cards and shop rows match the rects the render module draws:
+// drill buttons at x 440, y 150 + i*62, 400x50; shop rows at x 400,
+// y 130 + i*58, 480x46.
+const drillCardRect = (i) => ({ x: 440, y: 150 + i * 62, w: 400, h: 50 });
+const shopRowRect = (i) => ({ x: 400, y: 120 + i * 52, w: 480, h: 44 });
+
+// ---------------------------------------------------------------------------
+// App factory.
+// ---------------------------------------------------------------------------
+
+export function createApp(canvas) {
+  if (!PITCH) throw new Error('Striker Sunset: config.js must export PITCH.');
+  if (!createMatch || !updateMatch) {
+    throw new Error('Striker Sunset: match.js must export createMatch and updateMatch.');
+  }
+  if (!render) throw new Error('Striker Sunset: render.js must export render (or draw).');
+
+  const ctx = canvas.getContext('2d');
+  const input = createInput(canvas);
+
+  const state = {
+    screen: 'title',
     match: null,
     shootout: null,
     tournament: null,
     drill: null,
-    drillId: 'shooting',
-    tactics: null,
-    formBook: null,
     report: null,
     controlled: null,
-    crowd: { excitement: 0, wave: -1 },
-    wear: [],
-    particles: [],
-    chant: null,
-    chantTimer: 0,
-    tip: MENU_TIPS[0],
-    chargePower: 0,
     charging: false,
     chargeTime: 0,
-    lungeTimer: 0,
-    anthemPlayed: false,
-  },
-  settings: {
-    homeId: 'harbor',
-    awayId: 'ember',
-    formation: '2-3-1',
-    difficulty: 'pro',
-    weather: 'clear',
-    mode: 'match',
-  },
-  time: 0,
-  frame: 0,
-  shotReady: false,
-};
-
-// ------------------------------------------------------------ app methods --
-
-app.startMatch = function startMatch(opts) {
-  const difficulty = difficultyById(opts.difficulty || app.settings.difficulty);
-  const weather = weatherById(opts.weather || app.settings.weather);
-  const t = app.state.tournament;
-  const coins = t ? t.coins : 0;
-  const upgrades = t ? t.upgrades : { boots: 0, strike: 0, lungs: 0, wall: 0, vision: 0 };
-  app.state.tactics = createTactics();
-  if (!app.state.formBook) {
-    const home = teamById(opts.homeId || app.settings.homeId);
-    app.state.formBook = createFormBook(home.squad);
-  }
-  const m = createMatchState({
-    homeId: opts.homeId || app.settings.homeId,
-    awayId: opts.awayId || app.settings.awayId,
-    formation: opts.formation || app.settings.formation,
-    difficulty,
-    weather,
-    mode: opts.mode || 'match',
-    seed: opts.seed || Math.floor(Math.random() * 100000),
-    coins,
-    upgrades,
-    formBook: app.state.formBook,
-    tournament: t,
-    onEvent: (type, data) => app.onMatchEvent(type, data),
-    onGoal: (team, scorer) => app.onGoal(team, scorer),
-    onFullTime: (result) => app.onFullTime(result),
-    onWhistle: (kind) => {
-      if (kind === 'kickoff' || kind === 'fulltime') audio.whistle(kind === 'fulltime');
-      if (kind === 'halftime') audio.halftimeJingle();
+    chargePower: 0,
+    settings: {
+      difficulty: idOf(DIFFICULTIES[1] || DIFFICULTIES[0]),
+      formation: idOf(FORMATIONS[0]),
+      weather: idOf(
+        WEATHERS.find((w) => idOf(w) === 'dusk') ||
+          WEATHERS.find((w) => idOf(w) === 'sunset') ||
+          WEATHERS[1] ||
+          WEATHERS[0],
+      ),
+      mode: 'match',
     },
-  });
-  app.state.match = m;
-  app.state.shootout = null;
-  app.state.screen = 'match';
-  app.state.controlled = m.homePlayers[6];
-  app.state.crowd.excitement = 0.3;
-  comment(m, m.rng.pick([
-    'And we are underway at the Harbor Lights Arena!',
-    'The referee blows the whistle — {home} against {away} is on!',
-    'A full house tonight, and the ball is rolling.',
-  ]));
-  return m;
-};
+    time: 0,
+  };
 
-app.startShootout = function startShootout(opts) {
-  const s = createShootout({
-    homeId: opts.homeId || app.settings.homeId,
-    awayId: opts.awayId || app.settings.awayId,
-    difficulty: difficultyById(opts.difficulty || app.settings.difficulty),
-    weather: weatherById(opts.weather || app.settings.weather),
-    seed: opts.seed || Math.floor(Math.random() * 100000),
-    onEvent: (type, data) => app.onShootoutEvent(type, data),
-  });
-  app.state.shootout = s;
-  app.state.match = null;
-  app.state.screen = 'shootout';
-  app.state.crowd.excitement = 0.5;
-  s.log.unshift('Penalties! Five kicks each, and the pressure is on.');
-  return s;
-};
+  const app = {
+    state,
+    input,
+    canvas,
+    ctx,
+    PITCH,
+    clubs: CLUBS,
+    paused: false,
+    helpOpen: false,
+    muted: false,
+    mentalityIndex: 1,
+    pressingIndex: 1,
+    prevKeys: new Set(),
+    justPressed: new Set(),
+    prevMouseDown: false,
+    clicked: null,
+    goalSounded: false,
+    fullTimeHandled: false,
+    lastBallOwner: null,
+    lore: PLAYER_LORE,
+    archive: { finals: PAST_FINALS, headToHead: HEAD_TO_HEAD },
+    ui: {
+      titleButtons: TITLE_BUTTONS,
+      settingRows: SETTING_ROWS,
+      drillCards: DRILLS.map((d, i) => ({ ...drillCardRect(i), id: d.id, name: d.name, blurb: d.blurb })),
+      shopItems: SHOP_ITEMS,
+      shopRowRects: SHOP_ITEMS.map((item, i) => ({ ...shopRowRect(i), id: item.id })),
+      continueButton: CONTINUE_BUTTON,
+      titleBackButton: TITLE_BACK_BUTTON,
+      drillBackButton: DRILL_BACK_BUTTON,
+      fulltimeButtons: FULLTIME_BUTTONS,
+      pauseButtons: PAUSE_BUTTONS,
+    },
+    startMatch,
+    startShootout,
+    startTournament,
+    startDrill: startDrillById,
+    clockText: () => clockText(state.match),
+    findClub,
+    cycleSetting,
+    boot,
+    step,
+  };
 
-app.startTournament = function startTournament() {
-  const t = createTournament(app.settings.homeId);
-  app.state.tournament = t;
-  app.state.screen = 'tournament';
-  return t;
-};
+  const key = (code) => input.keys.has(code);
+  const pressed = (code) => app.justPressed.has(code);
 
-app.onMatchEvent = function onMatchEvent(type, data) {
-  if (type === 'pass') audio.pass();
-  if (type === 'shoot') audio.kick(data.power / 600);
-  if (type === 'tackle') {
-    audio.kick(0.3);
-    const m = app.state.match;
-    if (m) comment(m, m.rng.pick(['A crunching tackle wins it back cleanly.', 'Strong challenge — the ball is loose again.']));
+  function findClub(code) {
+    // Clubs carry id/short/name (no `code` field), so match any of them.
+    const club = CLUBS.find(
+      (c) => c.code === code || c.short === code || c.id === code || c.name === code,
+    );
+    if (!club) throw new Error(`Striker Sunset: unknown club ${code}.`);
+    return club;
   }
-  if (type === 'post') audio.post();
-  if (type === 'save') audio.save();
-  if (type === 'halftime') app.state.crowd.excitement = 0.25;
-};
 
-app.onGoal = function onGoal(team, scorer) {
-  const m = app.state.match;
-  audio.goalCheer();
-  app.state.crowd.excitement = 1;
-  app.state.crowd.wave = 0;
-  const gx = team === 'home' ? PITCH.right - 40 : PITCH.left + 40;
-  app.spawnCelebration(gx, PITCH.centerY);
-  // The pitch remembers: boot marks where the goal was scored.
-  for (let i = 0; i < 6; i++) {
-    app.state.wear.push({
-      x: gx + (Math.random() - 0.5) * 120,
-      y: PITCH.centerY + (Math.random() - 0.5) * 90,
-      r: 4 + Math.random() * 7,
-      rot: Math.random() * Math.PI,
-    });
+  function cycleSetting(keyName, dir) {
+    const lists = { difficulty: DIFFICULTIES, formation: FORMATIONS, weather: WEATHERS };
+    const list = lists[keyName];
+    if (!list || list.length === 0) return;
+    let idx = list.findIndex((e) => idOf(e) === state.settings[keyName]);
+    if (idx < 0) idx = 0;
+    idx = (idx + dir + list.length) % list.length;
+    state.settings[keyName] = idOf(list[idx]);
+    playSound('click');
   }
-  if (m) m.lastScorerName = scorer;
-  app.state.chant = 'GOAL! ' + (team === 'home' ? m.homeTeam.name : m.awayTeam.name);
-  app.state.chantTimer = 3;
-};
 
-app.onShootoutEvent = function onShootoutEvent(type) {
-  if (type === 'shoot') audio.kick(0.8);
-  if (type === 'goal') {
-    audio.goalCheer();
-    app.state.crowd.excitement = 1;
-    app.state.crowd.wave = 0;
-    app.spawnCelebration(PITCH.right - 60, PITCH.centerY);
+  function pickControlled(match) {
+    const cands = (match.homePlayers || []).filter((p) => p.pos !== 'GK');
+    const pool = cands.length > 0 ? cands : match.homePlayers || [];
+    if (pool.length === 0) return null;
+    return [...pool].sort(
+      (a, b) =>
+        Math.hypot(a.x - match.ball.x, a.y - match.ball.y) -
+        Math.hypot(b.x - match.ball.x, b.y - match.ball.y),
+    )[0];
   }
-  if (type === 'save') audio.save();
-  if (type === 'miss') audio.denied();
-  if (type === 'shootoutEnd') {
-    const s = app.state.shootout;
-    if (s && s.winner === 'home') audio.coin();
-  }
-};
 
-app.onFullTime = function onFullTime(result) {
-  const m = app.state.match;
-  const t = app.state.tournament;
-  // The story of the game: a newspaper report and the man of the match.
-  app.state.report = buildReport(m, app.state.tactics);
-  if (app.state.formBook) recordPlayerGame(app.state.formBook, m);
-  // Tired legs are dealt with at the next kickoff, not at full time.
-  if (t && m) {
-    t.coins = m.coins;
-    recordTournamentResult(t, m);
-    if (t.stage === 'shop') app.state.screen = 'shop';
-    else if (t.stage === 'champion') {
-      app.state.screen = 'champion';
-      if (!app.state.anthemPlayed) {
-        app.state.anthemPlayed = true;
-        audio.anthem();
-      }
+  // --- Match ---------------------------------------------------------------
+
+  function startMatch(options = {}) {
+    const home = findClub(options.homeCode || 'HAR');
+    const away = findClub(options.awayCode || 'EMB');
+    const seed = options.seed ?? ((Date.now() % 2147483647) || 7);
+    const rng = createRng(seed);
+    // createMatch takes positional args (home, away, difficulty, weather,
+    // tactics, rng, upgrades, formation) — not an options object.
+    const match = createMatch(
+      home,
+      away,
+      state.settings.difficulty,
+      state.settings.weather,
+      undefined,
+      rng,
+      options.upgrades,
+      state.settings.formation,
+    );
+    match.rng = rng;
+    match.pitch = PITCH;
+    // A standalone match clears any finished tournament; tournament
+    // matches pass their tournament object back in through options.
+    state.tournament = options.tournament || null;
+    applyFormation(match.homePlayers, state.settings.formation);
+    applyFormation(match.awayPlayers, state.settings.formation);
+    if (options.upgrades) {
+      for (const p of match.homePlayers || []) p.upgrades = { ...options.upgrades };
     }
-    else if (t.stage === 'out') app.state.screen = 'fulltime';
-    else app.state.screen = 'fulltime';
-  } else {
-    app.state.screen = 'fulltime';
+    // Mentality/pressing are id strings in the tactics module (getMentality
+    // matches by id), so store the ids, not the objects.
+    if (!match.tactics) match.tactics = tacticsMod.createTactics ? tacticsMod.createTactics() : {};
+    match.tactics.mentality = (MENTALITIES[app.mentalityIndex] || {}).id || 'balanced';
+    match.tactics.pressing = (PRESSING[app.pressingIndex] || {}).id || 'press';
+    state.match = match;
+    state.shootout = null;
+    state.report = null;
+    state.controlled = pickControlled(match);
+    match.controlled = state.controlled;
+    state.screen = 'match';
+    app.paused = false;
+    app.helpOpen = false;
+    app.fullTimeHandled = false;
+    app.goalSounded = false;
+    playSound('whistle');
+    return match;
   }
-};
 
-app.startDrill = function startDrill(id) {
-  const rng = makeRng(Math.floor(Math.random() * 100000));
-  const d = createDrill(id, rng);
-  app.state.drill = d;
-  app.state.drillId = id;
-  app.state.screen = 'drill';
-  drillStart(d);
-  return d;
-};
-
-app.spawnCelebration = function spawnCelebration(x, y) {
-  const colors = ['#ffd23f', '#ff6b6b', '#4ecdc4', '#f7b731', '#a55eea', '#ffffff', '#37d67a'];
-  const rng = makeRng(Math.floor(Math.random() * 100000));
-  for (let i = 0; i < 140; i++) {
-    app.state.particles.push({
-      x: x + rng.range(-40, 40),
-      y: y + rng.range(-40, 40),
-      vx: rng.range(-160, 160),
-      vy: rng.range(-260, -40),
-      size: rng.range(3, 7),
-      color: colors[Math.floor(rng.range(0, colors.length))],
-      life: rng.range(2.2, 3.4),
-      maxLife: 3.4,
-    });
-  }
-};
-
-// ------------------------------------------------------------- menu data --
-
-function titleButtons() {
-  return buttonRow(640, 248, ['Full Match', 'Penalty Shootout', 'Tournament', 'Practice'], 200, 56, 14);
-}
-
-function settingRows() {
-  // Clickable rows under the mode buttons: difficulty / weather / formation.
-  const d = difficultyById(app.settings.difficulty);
-  const w = weatherById(app.settings.weather);
-  return [
-    { x: 290, y: 330, w: 220, h: 44, label: `Difficulty: ${d.label}`, key: 'difficulty' },
-    { x: 530, y: 330, w: 220, h: 44, label: `Weather: ${w.label}`, key: 'weather' },
-    { x: 770, y: 330, w: 220, h: 44, label: `Formation: ${app.settings.formation}`, key: 'formation' },
-  ];
-}
-
-function cycleSetting(key) {
-  if (key === 'difficulty') {
-    const i = DIFFICULTIES.findIndex((d) => d.id === app.settings.difficulty);
-    app.settings.difficulty = DIFFICULTIES[(i + 1) % DIFFICULTIES.length].id;
-  } else if (key === 'weather') {
-    const i = WEATHER.findIndex((w) => w.id === app.settings.weather);
-    app.settings.weather = WEATHER[(i + 1) % WEATHER.length].id;
-  } else if (key === 'formation') {
-    const i = FORMATION_NAMES.indexOf(app.settings.formation);
-    app.settings.formation = FORMATION_NAMES[(i + 1) % FORMATION_NAMES.length];
-  }
-  audio.click();
-}
-
-// ------------------------------------------------------------ match input --
-
-function controlledPlayer() {
-  const m = app.state.match;
-  if (!m) return null;
-  // The ball carrier is always yours: after a pass, control snaps to the
-  // receiver instead of staying with the passer.
-  const carrier = m.homePlayers.find((p) => p.hasBall);
-  if (carrier) return carrier;
-  if (app.state.controlled && app.state.controlled.team === 'home' && app.state.controlled.pos !== 'GK') {
-    return app.state.controlled;
-  }
-  return pickControlled(m.players, 'home', m.ball);
-}
-
-function passTowardPoint(m, from, tx, ty) {
-  // Click-to-pass: the teammate nearest the clicked point receives the ball;
-  // if nobody is near, the ball is played into space at that spot.
-  const mates = m.homePlayers.filter((p) => p !== from && p.pos !== 'GK');
-  let best = null;
-  let bestD = Infinity;
-  for (const p of mates) {
-    const d = Math.hypot(p.x - tx, p.y - ty);
-    if (d < bestD) {
-      bestD = d;
-      best = p;
-    }
-  }
-  if (best && bestD < 170) {
-    passBall(m, from, best);
-  } else {
-    from.hasBall = false;
-    from.kickCooldown = 0.4;
-    const ang = Math.atan2(ty - from.y, tx - from.x);
-    const d = Math.hypot(tx - from.x, ty - from.y);
-    const ball = m.ball;
+  function launchBall(match, from, tx, ty, speed, opts = {}) {
+    const ball = match.ball;
+    const dx = tx - ball.x;
+    const dy = ty - ball.y;
+    const d = Math.hypot(dx, dy) || 1;
+    ball.vx = (dx / d) * speed;
+    ball.vy = (dy / d) * speed;
+    ball.vz = opts.lift || 0;
     ball.owner = null;
-    const speed = clamp(300 + d * 1.1, 300, 540);
-    ball.vx = Math.cos(ang) * speed;
-    ball.vy = Math.sin(ang) * speed;
-    ball.vz = 0;
-    ball.x = from.x + Math.cos(ang) * 14;
-    ball.y = from.y + Math.sin(ang) * 14;
-    ball.lastTouch = 'home';
-    m.stats.passesHome++;
-    audio.pass();
+    from.hasBall = false;
+    ball.lastTouch = from;
+    ball.shot = !!opts.shot;
+    ball.flying = !!opts.shot;
+    ball.intended = { x: tx, y: ty };
+    ball.saved = false;
+    ball.scored = false;
   }
-}
 
-function updateMatchInput(dt) {
-  const m = app.state.match;
-  if (!m || m.phase !== 'play') return;
-  const p = controlledPlayer();
-  if (!p) return;
-  app.state.controlled = p;
-  const mv = input.moveVector();
-  const sprint = input.sprintHeld();
-  const speedScale = app.state.charging ? 0.45 : 1;
-  if (mv.active) {
-    movePlayer(p, mv.dx, mv.dy, dt, sprint);
-    if (speedScale < 1) {
-      p.vx *= speedScale;
-      p.vy *= speedScale;
+  function doPass(point) {
+    const m = state.match;
+    const c = state.controlled;
+    if (!m || !c || m.ball.owner !== c) return;
+    let target = null;
+    if (point) target = { x: point.x, y: point.y };
+    else target = pickPassTarget(c, m.players, m.rng);
+    if (!target) return;
+    launchBall(m, c, target.x, target.y, 420, { lift: 12 });
+    m.stats.passesHome = (m.stats.passesHome || 0) + 1;
+    playSound('kick');
+  }
+
+  function doThroughBall() {
+    const m = state.match;
+    const c = state.controlled;
+    if (!m || !c || m.ball.owner !== c) return;
+    const runners = (m.homePlayers || []).filter((p) => p !== c && p.pos !== 'GK');
+    if (runners.length === 0) return;
+    const mate = [...runners].sort((a, b) => b.x - a.x)[0];
+    launchBall(m, c, mate.x + 70, mate.y, 460, { lift: 12 });
+    m.stats.passesHome = (m.stats.passesHome || 0) + 1;
+    playSound('kick');
+  }
+
+  function releaseShot() {
+    const m = state.match;
+    const c = state.controlled;
+    // Cancel the charge instead of shooting if the ball was lost mid-charge.
+    if (!m || !c || m.ball.owner !== c) {
+      state.charging = false;
+      state.chargeTime = 0;
+      state.chargePower = 0;
+      return;
     }
-    if (p.hasBall) dribbleBall(m.ball, p);
-  } else {
-    p.vx *= 0.85;
-    p.vy *= 0.85;
-    if (p.hasBall) dribbleBall(m.ball, p);
+    const power = 0.35 + state.chargePower * 0.65;
+    let aimY = PITCH.cy;
+    const mx = input.mouse.x;
+    const my = input.mouse.y;
+    if (mx >= PITCH.left && mx <= PITCH.right && my >= PITCH.top && my <= PITCH.bottom) {
+      aimY = clamp(my, PITCH.goalTop + 10, PITCH.goalBottom - 10);
+    }
+    launchBall(m, c, PITCH.right, aimY, 520 + power * 520, { shot: true, lift: 50 * power });
+    m.stats.shotsHome = (m.stats.shotsHome || 0) + 1;
+    playSound('kick');
+    state.charging = false;
+    state.chargeTime = 0;
+    state.chargePower = 0;
   }
 
-  // Tactics: N cycles mentality, B cycles pressing.
-  if (input.wasPressed('n') && app.state.tactics) {
-    const mt = cycleMentality(app.state.tactics);
-    comment(m, `Mentality: ${mt.label} — ${mt.blurb}`);
-    audio.tick();
-  }
-  if (input.wasPressed('b') && app.state.tactics) {
-    const pr = cyclePressing(app.state.tactics);
-    comment(m, `Pressing: ${pr.label} — ${pr.blurb}`);
-    audio.tick();
+  function doTackle() {
+    const m = state.match;
+    const c = state.controlled;
+    if (!m || !c || (c.tackleCooldown || 0) > 0) return;
+    const owner = m.ball.owner;
+    if (!owner || owner.team !== 'away') return;
+    if (Math.hypot(owner.x - c.x, owner.y - c.y) > 30) return;
+    c.tackleCooldown = 0.9;
+    const rng = m.rng || Math.random;
+    if (rng() < 0.55) {
+      m.ball.owner = c;
+      c.hasBall = true;
+      owner.hasBall = false;
+      m.ball.vx = 0;
+      m.ball.vy = 0;
+      m.stats.tacklesHome = (m.stats.tacklesHome || 0) + 1;
+      playSound('tackle');
+    }
   }
 
-  // Tackle lunge.
-  if (input.wasPressed('z') && !p.hasBall && p.tackleCooldown <= 0) {
-    p.tackleCooldown = 1.2;
-    const carrier = m.players.find((q) => q.hasBall && q.team !== 'home');
-    if (carrier && Math.hypot(carrier.x - p.x, carrier.y - p.y) < 46) {
-      stealBall(m, p, carrier);
-      audio.kick(0.4);
+  function switchPlayer() {
+    const m = state.match;
+    if (!m) return;
+    const cands = (m.homePlayers || []).filter((p) => p.pos !== 'GK' && p !== state.controlled);
+    if (cands.length === 0) return;
+    cands.sort(
+      (a, b) =>
+        Math.hypot(a.x - m.ball.x, a.y - m.ball.y) - Math.hypot(b.x - m.ball.x, b.y - m.ball.y),
+    );
+    state.controlled = cands[0];
+    m.controlled = cands[0];
+    playSound('click');
+  }
+
+  function cycleMentality() {
+    app.mentalityIndex = (app.mentalityIndex + 1) % MENTALITIES.length;
+    if (state.match) {
+      state.match.tactics = state.match.tactics || {};
+      state.match.tactics.mentality = (MENTALITIES[app.mentalityIndex] || {}).id || 'balanced';
+    }
+    playSound('click');
+  }
+
+  function cyclePressing() {
+    app.pressingIndex = (app.pressingIndex + 1) % PRESSING.length;
+    if (state.match) {
+      state.match.tactics = state.match.tactics || {};
+      state.match.tactics.pressing = (PRESSING[app.pressingIndex] || {}).id || 'press';
+    }
+    playSound('click');
+  }
+
+  function driveControlled(dt) {
+    const m = state.match;
+    const c = state.controlled;
+    if (!m || !c || m.phase !== 'play') return;
+    const ix =
+      (key('KeyD') || key('ArrowRight') ? 1 : 0) - (key('KeyA') || key('ArrowLeft') ? 1 : 0);
+    const iy =
+      (key('KeyS') || key('ArrowDown') ? 1 : 0) - (key('KeyW') || key('ArrowUp') ? 1 : 0);
+    const sprint = key('ShiftLeft') || key('ShiftRight');
+    const moving = ix !== 0 || iy !== 0;
+    const speed = c.speed * (sprint && (c.stamina ?? 100) > 5 ? 1.45 : 1);
+    if (moving) {
+      const len = Math.hypot(ix, iy) || 1;
+      c.x = clamp(c.x + (ix / len) * speed * dt, PITCH.left + 8, PITCH.right - 8);
+      c.y = clamp(c.y + (iy / len) * speed * dt, PITCH.top + 8, PITCH.bottom - 8);
+      c.facing = Math.atan2(iy / len, ix / len);
+      c.vx = (ix / len) * speed;
+      c.vy = (iy / len) * speed;
+      c.sprinting = sprint;
+      c.stamina = clamp((c.stamina ?? 100) - (sprint ? 10 * dt : 0) + 4 * dt, 0, 100);
     } else {
-      // A lunge that misses still moves you forward.
-      const ang = p.facing;
-      p.x = clamp(p.x + Math.cos(ang) * 26, PITCH.left - 14, PITCH.right + 14);
-      p.y = clamp(p.y + Math.sin(ang) * 26, PITCH.top - 6, PITCH.bottom + 6);
+      c.vx = 0;
+      c.vy = 0;
+      c.sprinting = false;
+      c.stamina = clamp((c.stamina ?? 100) + 6 * dt, 0, 100);
     }
+    // The ball rides at the carrier's feet.
+    if (m.ball.owner === c) {
+      m.ball.x = c.x + Math.cos(c.facing || 0) * 14;
+      m.ball.y = c.y + Math.sin(c.facing || 0) * 14;
+      m.ball.z = 0;
+    }
+    // Hold SPACE to charge a shot, release to shoot.
+    if (key('Space') && m.ball.owner === c && !state.charging) {
+      state.charging = true;
+      state.chargeTime = 0;
+    }
+    if (state.charging) {
+      state.chargeTime += dt;
+      state.chargePower = Math.min(1, state.chargeTime / 0.8);
+      if (!key('Space')) releaseShot();
+    }
+    // Tackled mid-charge: drop the charge so it cannot fire later.
+    if (state.charging && m.ball.owner !== c) {
+      state.charging = false;
+      state.chargeTime = 0;
+      state.chargePower = 0;
+    }
+    if (pressed('KeyX')) doPass(null);
+    if (pressed('KeyC')) doThroughBall();
+    if (pressed('KeyZ')) doTackle();
+    if (pressed('Tab')) switchPlayer();
+    if (pressed('KeyN')) cycleMentality();
+    if (pressed('KeyB')) cyclePressing();
   }
 
-  // Switch control.
-  if (input.wasPressed('Tab')) {
-    const outfield = m.homePlayers.filter((q) => q.pos !== 'GK');
-    const i = outfield.indexOf(p);
-    app.state.controlled = outfield[(i + 1) % outfield.length];
-    audio.click();
-  }
-
-  if (p.hasBall) {
-    // Pass: X to the best teammate ahead, C for a through ball, click to aim.
-    if (input.wasPressed('x')) {
-      const target = bestPassTarget(p, m.players, m.rng);
-      if (target) passBall(m, p, target);
-    }
-    if (input.wasPressed('c')) {
-      const target = bestPassTarget(p, m.players, m.rng);
-      if (target) {
-        const fwd = p.team === 'home' ? 70 : -70;
-        const tx = clamp(target.x + fwd, PITCH.left, PITCH.right);
-        const ty = clamp(target.y, PITCH.top, PITCH.bottom);
-        p.hasBall = false;
-        p.kickCooldown = 0.4;
-        const ball = m.ball;
-        ball.owner = null;
-        const ang = Math.atan2(ty - p.y, tx - p.x);
-        const d = Math.hypot(tx - p.x, ty - p.y);
-        ball.vx = Math.cos(ang) * clamp(340 + d, 340, 560);
-        ball.vy = Math.sin(ang) * clamp(340 + d, 340, 560);
-        ball.x = p.x + Math.cos(ang) * 14;
-        ball.y = p.y + Math.sin(ang) * 14;
-        ball.lastTouch = 'home';
-        ball.intended = target;
-        m.stats.passesHome++;
-        audio.pass();
-      }
-    }
-    // Shoot: hold SPACE to charge, release to shoot toward the goal.
-    if (input.held(' ')) {
-      if (!app.state.charging) {
-        app.state.charging = true;
-        app.state.chargeTime = 0;
-      }
-      app.state.chargeTime += dt;
-      app.state.chargePower = clamp(app.state.chargeTime / 0.9, 0.15, 1);
-    } else if (app.state.charging) {
-      const power = app.state.chargePower;
-      app.state.charging = false;
-      app.state.chargePower = 0;
-      const goalX = PITCH.right;
-      const aimY = PITCH.centerY + (mv.dy || 0) * 70 + (input.mouse.y - PITCH.centerY) * 0.12;
-      const ang = Math.atan2(clamp(aimY, PITCH.goalTop + 8, PITCH.goalBottom - 8) - p.y, goalX - p.x);
-      shootBall(m, p, ang, 380 + power * 320, 40 + power * 160);
-    }
-    // Click-to-pass on the pitch.
-    const click = input.consumeClick();
-    if (click && click.y > 84 && click.y < 396) {
-      passTowardPoint(m, p, click.x, click.y);
-    }
-  } else {
-    // Without the ball, a click still does something: call for it.
-    const click = input.consumeClick();
-    if (click) {
-      // Clicking near the ball carrier switches control to the chaser.
-      const near = nearestPlayer(m.homePlayers, click.x, click.y);
-      if (near && near.pos !== 'GK') app.state.controlled = near;
-    }
-    if (input.wasPressed(' ')) {
-      // A first-time shot attempt without the ball does nothing — safe.
-    }
-  }
-}
-
-// ------------------------------------------------------------- AI update --
-
-function updateAI(dt) {
-  const m = app.state.match;
-  if (!m) return;
-  const controlled = controlledPlayer();
-  for (const p of m.players) {
-    if (p.pos === 'GK') {
-      updateKeeper(p, m.ball, dt, m.difficulty, m.upgrades);
-      continue;
-    }
-    if (p === controlled) continue;
-    // The user's team also needs brains: teammates run, press and pass.
-    updateOutfieldAI(p, {
-      ball: m.ball,
-      players: m.players,
-      difficulty: p.team === 'away' ? m.difficulty : {
-        aiSpeed: 0.95, aiReact: 0.75, keeperSkill: m.difficulty.keeperSkill,
-        passError: 0.08, tackle: 0.6,
-      },
-      rng: m.rng,
-      events: m.events,
-      stealBall: (thief, carrier) => stealBall(m, thief, carrier),
-      passBall: (from, to) => passBall(m, from, to),
-      shoot: (from, ang, power, lift) => shootBall(m, from, ang, power, lift),
-    }, dt);
-    if (p.hasBall) dribbleBall(m.ball, p);
-  }
-}
-
-// ---------------------------------------------------------- shootout input --
-
-function updateShootoutInput(dt) {
-  const s = app.state.shootout;
-  if (!s || s.finished) return;
-  if (s.phase === 'aim') {
-    // The away side kicks by itself after a short pause.
-    if (s.turn === 'away') {
-      if (s.aiTimer === undefined) s.aiTimer = 0.9;
-      s.aiTimer -= dt;
-      if (s.aiTimer <= 0) {
-        s.aiTimer = undefined;
-        s.aimY = PITCH.centerY + s.rng.range(-52, 52);
-        s.aimX = PITCH.right - 10;
-        shootoutKick(s, 0.5 + s.rng.range(0, 0.4));
-      }
+  function updateMatchFrame(dt) {
+    const m = state.match;
+    if (!m) return;
+    if (m.phase === 'fulltime') {
+      onFullTime();
       return;
     }
-    // Aim follows the mouse; arrow keys nudge it too.
-    const mx = input.mouse.x;
-    const my = input.mouse.y;
-    if (mx > PITCH.right - 120 && my > PITCH.goalTop - 30 && my < PITCH.goalBottom + 30) {
-      s.aimX = clamp(mx, PITCH.right - 30, PITCH.right - 4);
-      s.aimY = clamp(my, PITCH.goalTop + 8, PITCH.goalBottom - 8);
-    }
-    if (input.held('ArrowUp')) s.aimY = clamp(s.aimY - 260 * dt, PITCH.goalTop + 8, PITCH.goalBottom - 8);
-    if (input.held('ArrowDown')) s.aimY = clamp(s.aimY + 260 * dt, PITCH.goalTop + 8, PITCH.goalBottom - 8);
-    if (input.held('ArrowLeft')) s.aimX = clamp(s.aimX - 120 * dt, PITCH.right - 30, PITCH.right - 4);
-    if (input.held('ArrowRight')) s.aimX = clamp(s.aimX + 120 * dt, PITCH.right - 30, PITCH.right - 4);
-    // Charge with SPACE, release to shoot; a click shoots at once.
-    if (input.held(' ')) {
-      if (!app.state.charging) {
-        app.state.charging = true;
-        app.state.chargeTime = 0;
-      }
-      app.state.chargeTime += dt;
-      app.state.chargePower = clamp(app.state.chargeTime / 0.8, 0.3, 1);
-    } else if (app.state.charging) {
-      const power = app.state.chargePower;
-      app.state.charging = false;
-      app.state.chargePower = 0;
-      shootoutKick(s, power);
-    }
-    const click = input.consumeClick();
-    if (click && s.phase === 'aim') shootoutKick(s, 0.7);
-    return;
-  }
-  if (s.phase === 'flight' || s.phase === 'result') {
-    updateShootout(s, dt);
-  }
-}
-
-// ---------------------------------------------------------------- update --
-
-function update(dt) {
-  app.time += dt;
-  app.frame++;
-  const st = app.state;
-  // Crowd excitement decays; the wave travels and fades.
-  st.crowd.excitement = Math.max(0, st.crowd.excitement - dt * 0.12);
-  if (st.crowd.wave >= 0) {
-    st.crowd.wave += dt * 0.55;
-    if (st.crowd.wave > 2.2) st.crowd.wave = -1;
-  }
-  if (st.chantTimer > 0) {
-    st.chantTimer -= dt;
-    if (st.chantTimer <= 0) st.chant = null;
-  }
-  // Particles: confetti falls and fades.
-  for (const pt of st.particles) {
-    pt.x += pt.vx * dt;
-    pt.y += pt.vy * dt;
-    pt.vy += 320 * dt;
-    pt.life -= dt;
-  }
-  st.particles = st.particles.filter((pt) => pt.life > 0);
-
-  // Global keys.
-  if (input.wasPressed('m')) {
-    audio.setMuted(!audio.muted);
-  }
-  if (input.wasPressed('h')) {
-    if (st.screen === 'help') st.screen = st.prevScreen;
-    else {
-      st.prevScreen = st.screen;
-      st.screen = 'help';
-    }
-    // Swallow the very keypress that opened the panel, or the help branch
-    // below would close it again on the same frame.
-    input.consumeAnyKey();
-    audio.click();
-  }
-  if (st.screen === 'help') {
-    if (input.consumeAnyKey() || input.consumeClick()) st.screen = st.prevScreen;
-    return;
-  }
-  if (input.wasPressed('p') || input.wasPressed('Escape')) {
-    if (st.screen === 'match' || st.screen === 'shootout') {
-      st.prevScreen = st.screen;
-      st.screen = 'pause';
-    } else if (st.screen === 'pause') {
-      st.screen = st.prevScreen;
-    }
-    audio.click();
-  }
-  if (st.screen === 'pause') {
-    if (input.wasPressed('Enter')) st.screen = st.prevScreen;
-    return;
-  }
-
-  if (st.screen === 'title') {
-    updateTitle();
-    return;
-  }
-  if (st.screen === 'drillSelect') {
-    updateDrillSelect();
-    return;
-  }
-  if (st.screen === 'drill') {
-    updateDrillScreen(dt);
-    return;
-  }
-  if (st.screen === 'tournament') {
-    updateTournament();
-    return;
-  }
-  if (st.screen === 'shop') {
-    updateShop();
-    return;
-  }
-  if (st.screen === 'fulltime') {
-    if (input.wasPressed('Enter') || input.consumeClick()) {
-      st.screen = 'title';
-      st.match = null;
-    }
-    return;
-  }
-  if (st.screen === 'champion') {
-    if (input.wasPressed('Enter') || input.consumeClick()) {
-      st.screen = 'title';
-      st.match = null;
-      st.tournament = null;
-    }
-    return;
-  }
-  if (st.screen === 'match') {
-    const m = st.match;
-    if (!m) return;
-    if (m.phase === 'play') {
-      updateMatchInput(dt);
-      updateAI(dt);
-    }
-    const prevPhase = m.phase;
+    if (app.paused) return;
+    if (m.phase === 'play') driveControlled(dt);
+    updateAI(m, dt);
     updateMatch(m, dt);
-    // Tired legs are dealt with at stoppages: after a goal and at half-time.
-    if (prevPhase === 'goal' && m.phase === 'kickoff' && st.tactics) {
-      applyTiredLegsRule(m, st.tactics);
+    // Auto-switch control to a home teammate who gains the ball, so the
+    // player always drives the carrier (pass receiver included). Only on a
+    // possession change, so a deliberate TAB switch is respected until the
+    // ball changes hands again.
+    const owner = m.ball && m.ball.owner;
+    if (owner && owner !== app.lastBallOwner) {
+      app.lastBallOwner = owner;
+      if (owner.team === 'home' && owner.pos !== 'GK') {
+        state.controlled = owner;
+        m.controlled = owner;
+      }
+    } else if (!owner) {
+      app.lastBallOwner = null;
     }
-    if (prevPhase === 'play' && m.phase === 'halftime' && st.tactics) {
-      applyTiredLegsRule(m, st.tactics);
+    if (m.phase === 'goal' && !app.goalSounded) {
+      playSound('goal');
+      app.goalSounded = true;
     }
-    if (input.wasPressed('Enter') && m.phase === 'fulltime') st.screen = 'fulltime';
-    return;
+    if (m.phase !== 'goal') app.goalSounded = false;
+    if (m.phase === 'fulltime') onFullTime();
   }
-  if (st.screen === 'shootout') {
-    const s = st.shootout;
-    if (!s) return;
-    updateShootoutInput(dt);
-    if (s.finished && (input.wasPressed('Enter') || input.consumeClick())) {
-      st.screen = 'title';
-      st.shootout = null;
-    }
-  }
-}
 
-function updateTitle() {
-  const st = app.state;
-  const click = input.consumeClick();
-  const mx = input.mouse.x;
-  const my = input.mouse.y;
-  const buttons = titleButtons();
-  if (click) {
-    audio.unlock();
-    for (let i = 0; i < buttons.length; i++) {
-      if (hitRect(click.x, click.y, buttons[i])) {
-        audio.click();
-        if (i === 0) app.startMatch({ mode: 'match' });
-        else if (i === 1) app.startShootout({});
-        else if (i === 2) app.startTournament();
-        else app.state.screen = 'drillSelect';
-        return;
+  function onFullTime() {
+    const m = state.match;
+    if (!m || app.fullTimeHandled) return;
+    app.fullTimeHandled = true;
+    playSound('whistle');
+    const report = buildReport(m);
+    if (state.tournament) {
+      state.tournament.lastReport = report;
+      state.tournament.lastResult = { home: m.scoreHome, away: m.scoreAway };
+      advanceTournament(m);
+    } else {
+      state.report = report;
+      state.screen = 'fulltime';
+    }
+  }
+
+  // --- Tournament ------------------------------------------------------------
+
+  // The cup opens on the bracket screen; the semi-final starts when the
+  // player presses ENTER or clicks the bracket (playNextCupMatch).
+  function startTournament() {
+    const rng = createRng((Date.now() % 2147483647) || 7);
+    const t = {
+      semis: [
+        { home: 'HAR', away: 'COB' },
+        { home: 'MEA', away: 'ATL' },
+      ],
+      semi2Winner: rng() < 0.5 ? 'MEA' : 'ATL',
+      final: null,
+      stage: 'semi',
+      champion: null,
+      coins: 0,
+      upgrades: { boots: 0, strike: 0, lungs: 0, wall: 0, vision: 0 },
+      lastResult: null,
+      lastReport: null,
+      semi1Result: null,
+      finalResult: null,
+    };
+    state.tournament = t;
+    app.fullTimeHandled = false;
+    state.screen = 'tournament';
+    return t;
+  }
+
+  function playNextCupMatch() {
+    const t = state.tournament;
+    if (!t) return;
+    if (t.stage === 'semi') {
+      app.fullTimeHandled = false;
+      startMatch({ awayCode: 'COB', upgrades: t.upgrades, tournament: t });
+    } else if (t.stage === 'final') {
+      app.fullTimeHandled = false;
+      startMatch({
+        awayCode: (t.final && t.final.away) || t.semi2Winner,
+        upgrades: t.upgrades,
+        tournament: t,
+      });
+    }
+  }
+
+  function advanceTournament(m) {
+    const t = state.tournament;
+    const won = (m.scoreHome || 0) > (m.scoreAway || 0);
+    t.coins += (m.scoreHome || 0) * 10 + (won ? 50 : 0);
+    if (t.stage === 'semi') {
+      t.semi1Result = `${m.scoreHome || 0}-${m.scoreAway || 0}`;
+      t.stage = won ? 'shop' : 'eliminated';
+    } else if (t.stage === 'final') {
+      t.finalResult = `${m.scoreHome || 0}-${m.scoreAway || 0}`;
+      if (won) {
+        t.stage = 'champion';
+        t.champion = 'Harbor FC';
+        t.coins += 100;
+      } else {
+        t.stage = 'eliminated';
       }
     }
-    for (const row of settingRows()) {
-      if (hitRect(click.x, click.y, row)) {
-        cycleSetting(row.key);
-        return;
+    state.screen = 'tournament';
+  }
+
+  function buyUpgrade(id) {
+    const t = state.tournament;
+    if (!t || t.stage !== 'shop') return;
+    const item = SHOP_ITEMS.find((i) => i.id === id);
+    if (!item) return;
+    if (t.coins < item.cost || (t.upgrades[id] || 0) >= 3) return;
+    t.coins -= item.cost;
+    t.upgrades[id] = (t.upgrades[id] || 0) + 1;
+    playSound('coin');
+  }
+
+  function continueToFinal() {
+    const t = state.tournament;
+    if (!t || t.stage !== 'shop') return;
+    t.stage = 'final';
+    t.final = { home: 'HAR', away: t.semi2Winner };
+    app.fullTimeHandled = false;
+    startMatch({ awayCode: t.semi2Winner, upgrades: t.upgrades, tournament: t });
+  }
+
+  // --- Shootout --------------------------------------------------------------
+
+  function kickerNameFor(side, kicks) {
+    const club = side === 'home' ? findClub('HAR') : state.shootout?.awayTeam;
+    const pool = (club?.squad || club?.players || []).filter((p) => p.pos !== 'GK');
+    if (pool.length === 0) return side === 'home' ? 'Bram Okafor' : 'Cato Reyes';
+    return pool[kicks % pool.length].name;
+  }
+
+  function resetShootoutBall(so) {
+    so.ball.x = 880;
+    so.ball.y = 240;
+    so.ball.z = 0;
+    so.ball.vx = 0;
+    so.ball.vy = 0;
+    so.ball.vz = 0;
+    so.ball.shot = false;
+    so.ball.flying = false;
+    so.ball.saved = false;
+    so.ball.scored = false;
+  }
+
+  function startShootout(options = {}) {
+    const home = findClub('HAR');
+    const away = findClub(options.awayCode || 'EMB');
+    const seed = options.seed ?? ((Date.now() % 2147483647) || 7);
+    const rng = createRng(seed);
+    const so = {
+      homeTeam: home,
+      awayTeam: away,
+      ball: {
+        x: 880, y: 240, z: 0, vx: 0, vy: 0, vz: 0, spin: 0,
+        lastTouch: null, owner: null, restTimer: 0,
+        shot: false, intended: null, flying: false, saved: false, scored: false,
+      },
+      round: 1,
+      turn: 'home',
+      kicksHome: 0,
+      kicksAway: 0,
+      goalsHome: 0,
+      goalsAway: 0,
+      phase: 'aim',
+      finished: false,
+      winner: null,
+      kickerName: '',
+      keeperY: PITCH.cy,
+      keeperDive: 0,
+      keeperDiveDir: 0,
+      aimX: PITCH.right,
+      aimY: PITCH.cy,
+      lastOutcome: null,
+      log: ['Shootout — Harbor shoot first.'],
+      rng,
+      aiTimer: 0,
+      flightT: 0,
+    };
+    state.shootout = so;
+    state.match = null;
+    state.screen = 'shootout';
+    so.kickerName = kickerNameFor('home', 0);
+    playSound('whistle');
+    return so;
+  }
+
+  function takeKick(side, aimX, aimY) {
+    const so = state.shootout;
+    if (!so || so.phase !== 'aim') return;
+    const rng = so.rng || Math.random;
+    so.keeperDiveDir = rng() < 0.2 ? 0 : rng() < 0.5 ? -1 : 1;
+    so.keeperDive = 0.45;
+    const keeperFinalY = clamp(
+      PITCH.cy + so.keeperDiveDir * 74,
+      PITCH.goalTop + 6,
+      PITCH.goalBottom - 6,
+    );
+    so.keeperY = keeperFinalY;
+    const inMouth = aimY >= PITCH.goalTop && aimY <= PITCH.goalBottom;
+    let outcome;
+    if (!inMouth) outcome = 'miss';
+    else if (Math.abs(aimY - keeperFinalY) <= 34) outcome = 'save';
+    else outcome = 'goal';
+    if (side === 'home') {
+      so.kicksHome += 1;
+      if (outcome === 'goal') so.goalsHome += 1;
+    } else {
+      so.kicksAway += 1;
+      if (outcome === 'goal') so.goalsAway += 1;
+    }
+    so.lastOutcome = outcome;
+    so.log.push(
+      `${side === 'home' ? 'Harbor' : so.awayTeam.name} — ${
+        outcome === 'goal' ? 'GOAL' : outcome === 'save' ? 'saved' : 'missed'
+      } (${so.goalsHome}-${so.goalsAway}).`,
+    );
+    so.ball.x = 880;
+    so.ball.y = 240;
+    so.ball.z = 0;
+    const dx = aimX - so.ball.x;
+    const dy = aimY - so.ball.y;
+    const d = Math.hypot(dx, dy) || 1;
+    so.ball.vx = (dx / d) * 620;
+    so.ball.vy = (dy / d) * 620;
+    so.ball.vz = 30;
+    so.ball.shot = true;
+    so.ball.flying = true;
+    so.ball.intended = { x: aimX, y: aimY };
+    so.ball.scored = outcome === 'goal';
+    so.ball.saved = outcome === 'save';
+    so.phase = 'flight';
+    so.flightT = 0;
+    playSound(outcome === 'goal' ? 'goal' : outcome === 'save' ? 'save' : 'kick');
+    // Decided after a completed pair of kicks, from round 5 on.
+    if (side === 'away' && so.kicksHome === so.kicksAway && so.kicksHome >= 5) {
+      if (so.goalsHome !== so.goalsAway) {
+        so.finished = true;
+        so.winner = so.goalsHome > so.goalsAway ? so.homeTeam.name : so.awayTeam.name;
+        so.log.push(`${so.winner} win the shootout ${so.goalsHome}-${so.goalsAway}.`);
       }
     }
   }
-  if (input.wasPressed('Enter')) {
-    audio.unlock();
-    app.startMatch({ mode: 'match' });
-  }
-  if (input.wasPressed('1')) app.startMatch({ mode: 'match' });
-  if (input.wasPressed('2')) app.startShootout({});
-  if (input.wasPressed('3')) app.startTournament();
-  if (input.wasPressed('4')) app.state.screen = 'drillSelect';
-  // Rotate the tip line every few seconds.
-  if (app.frame % 360 === 0) {
-    st.tip = MENU_TIPS[Math.floor(app.frame / 360) % MENU_TIPS.length];
-  }
-}
 
-function updateTournament() {
-  const t = app.state.tournament;
-  if (!t) return;
-  const click = input.consumeClick();
-  const playNext = () => {
-    const m = tournamentNextMatch(t);
-    if (!m) return;
-    app.startMatch({
-      homeId: m.home, awayId: m.away, mode: 'tournament',
-    });
-  };
-  if (click || input.wasPressed('Enter')) {
-    audio.unlock();
-    audio.click();
-    playNext();
+  function updateShootoutFrame(dt) {
+    const so = state.shootout;
+    if (!so) return;
+    if (so.phase === 'aim') {
+      if (input.mouse.x >= PITCH.left && input.mouse.x <= PITCH.right + 40) {
+        so.aimX = clamp(input.mouse.x, 1150, PITCH.right);
+        so.aimY = clamp(input.mouse.y, 170, 310);
+      }
+      if (key('ArrowLeft')) so.aimX = clamp(so.aimX - 160 * dt, 1150, PITCH.right);
+      if (key('ArrowRight')) so.aimX = clamp(so.aimX + 160 * dt, 1150, PITCH.right);
+      if (key('ArrowUp')) so.aimY = clamp(so.aimY - 160 * dt, 170, 310);
+      if (key('ArrowDown')) so.aimY = clamp(so.aimY + 160 * dt, 170, 310);
+      so.keeperY = PITCH.cy + Math.sin(state.time * 1.5) * 24;
+      if (so.turn === 'away') {
+        so.aiTimer += dt;
+        if (so.aiTimer > 0.9) {
+          so.aiTimer = 0;
+          takeKick('away', 1180 + (so.rng() * 36 || 0), 190 + (so.rng() * 100 || 0));
+        }
+      } else if (app.clicked || pressed('Space')) {
+        takeKick('home', so.aimX, so.aimY);
+      }
+    } else if (so.phase === 'flight') {
+      so.flightT += dt;
+      updateBall(so.ball, dt, PITCH);
+      if (so.flightT > 0.7) {
+        so.flightT = 0;
+        so.ball.flying = false;
+        if (so.finished) {
+          so.phase = 'done';
+          playSound('whistle');
+        } else {
+          so.phase = 'aim';
+          if (so.turn === 'home') {
+            so.turn = 'away';
+            so.kickerName = kickerNameFor('away', so.kicksAway);
+          } else {
+            so.turn = 'home';
+            so.round += 1;
+            so.kickerName = kickerNameFor('home', so.kicksHome);
+          }
+          resetShootoutBall(so);
+        }
+      }
+    } else if (so.phase === 'done') {
+      if (app.clicked || pressed('Enter')) {
+        state.shootout = null;
+        state.screen = 'title';
+      }
+    }
   }
-}
 
-function updateDrillSelect() {
-  const click = input.consumeClick();
-  if (input.wasPressed('Escape')) {
-    app.state.screen = 'title';
-    return;
+  // --- Drills ----------------------------------------------------------------
+
+  function startDrillById(id) {
+    const rng = createRng((Date.now() % 2147483647) || 7);
+    const drill = createDrill(id, rng);
+    startDrill(drill);
+    state.drill = drill;
+    state.screen = 'drill';
+    return drill;
   }
-  if (!click) return;
-  for (let i = 0; i < DRILLS.length; i++) {
-    const rect = { x: 340, y: 140 + i * 64, w: 600, h: 56 };
-    if (hitRect(click.x, click.y, rect)) {
-      audio.unlock();
-      audio.click();
-      app.startDrill(DRILLS[i].id);
+
+  function updateDrillFrame(dt) {
+    const d = state.drill;
+    if (!d || d.phase !== 'active') return;
+    const ix =
+      (key('KeyD') || key('ArrowRight') ? 1 : 0) - (key('KeyA') || key('ArrowLeft') ? 1 : 0);
+    const iy =
+      (key('KeyS') || key('ArrowDown') ? 1 : 0) - (key('KeyW') || key('ArrowUp') ? 1 : 0);
+    const speed = 280;
+    d.player.x = clamp(d.player.x + ix * speed * dt, 60, 1220);
+    d.player.y = clamp(d.player.y + iy * speed * dt, 80, 400);
+    if (pressed('Space') || app.clicked) {
+      if (d.def.id === 'shooting') {
+        let angle;
+        if (
+          input.mouse.x > PITCH.left &&
+          input.mouse.x < PITCH.right + 60 &&
+          input.mouse.y > PITCH.top &&
+          input.mouse.y < PITCH.bottom
+        ) {
+          angle = Math.atan2(input.mouse.y - d.ball.y, Math.max(100, input.mouse.x) - d.ball.x);
+        } else {
+          angle = Math.atan2(196 + d.rng() * 88 - d.ball.y, 1216 - d.ball.x);
+        }
+        shootDrill(d, angle, 0.8);
+        playSound('kick');
+      }
+    }
+    if (pressed('KeyX') && d.def.id === 'passing') {
+      passDrill(d);
+      playSound('kick');
+    }
+    const wasActive = d.phase === 'active';
+    updateDrill(d, dt, state.settings.weather);
+    if (wasActive && d.phase === 'done') playSound('whistle');
+  }
+
+  // --- Click routing -----------------------------------------------------------
+
+  function routeClick(x, y) {
+    if (app.helpOpen) {
+      app.helpOpen = false;
       return;
     }
+    if (state.screen === 'title') {
+      for (const b of TITLE_BUTTONS) {
+        if (hit(x, y, b)) {
+          playSound('click');
+          if (b.id === 'match') startMatch();
+          else if (b.id === 'shootout') startShootout();
+          else if (b.id === 'tournament') startTournament();
+          else if (b.id === 'drill') {
+            state.drill = null;
+            state.screen = 'drill';
+          }
+          return;
+        }
+      }
+      for (const row of SETTING_ROWS) {
+        if (hit(x, y, { x: 760, y: row.y + 4, w: 36, h: 36 })) {
+          cycleSetting(row.key, -1);
+          return;
+        }
+        if (hit(x, y, { x: 1060, y: row.y + 4, w: 36, h: 36 })) {
+          cycleSetting(row.key, 1);
+          return;
+        }
+      }
+      return;
+    }
+    if (state.screen === 'match') {
+      if (app.paused) {
+        for (const b of PAUSE_BUTTONS) {
+          if (hit(x, y, b)) {
+            if (b.id === 'resume') app.paused = false;
+            else {
+              state.match = null;
+              state.screen = 'title';
+              app.paused = false;
+            }
+            playSound('click');
+            return;
+          }
+        }
+        return;
+      }
+      const m = state.match;
+      if (m && m.phase === 'play' && m.ball.owner === state.controlled) {
+        doPass({ x, y });
+      }
+      return;
+    }
+    if (state.screen === 'tournament') {
+      const t = state.tournament;
+      if (!t) return;
+      if (t.stage === 'semi' || t.stage === 'final') {
+        playNextCupMatch();
+        return;
+      }
+      if (t.stage === 'shop') {
+        for (let i = 0; i < SHOP_ITEMS.length; i++) {
+          if (hit(x, y, shopRowRect(i))) {
+            buyUpgrade(SHOP_ITEMS[i].id);
+            return;
+          }
+        }
+        if (hit(x, y, CONTINUE_BUTTON)) {
+          continueToFinal();
+          return;
+        }
+      } else if (t.stage === 'champion' || t.stage === 'eliminated') {
+        if (hit(x, y, TITLE_BACK_BUTTON)) {
+          state.tournament = null;
+          state.screen = 'title';
+          playSound('click');
+        }
+      }
+      return;
+    }
+    if (state.screen === 'drill') {
+      const d = state.drill;
+      if (!d) {
+        for (let i = 0; i < DRILLS.length; i++) {
+          if (hit(x, y, drillCardRect(i))) {
+            playSound('click');
+            startDrillById(DRILLS[i].id);
+            return;
+          }
+        }
+      } else if (d.phase === 'done') {
+        if (hit(x, y, DRILL_BACK_BUTTON)) {
+          state.drill = null;
+          playSound('click');
+        }
+      }
+      return;
+    }
+    if (state.screen === 'fulltime') {
+      for (const b of FULLTIME_BUTTONS) {
+        if (hit(x, y, b)) {
+          playSound('click');
+          if (b.id === 'again') startMatch();
+          else {
+            state.report = null;
+            state.screen = 'title';
+          }
+          return;
+        }
+      }
+    }
   }
-  const back = { x: 540, y: 414, w: 200, h: 48 };
-  if (hitRect(click.x, click.y, back)) app.state.screen = 'title';
+
+  // --- Frame loop --------------------------------------------------------------
+
+  let last = 0;
+  let rafId = 0;
+
+  function step(dt) {
+    state.time += dt;
+    // Prefer the input module's latched `pressed` set (populated on keydown,
+    // cleared by endFrame) so a quick tap between frames is not missed;
+    // fall back to diffing the held keys for inputs without the latch.
+    app.justPressed =
+      input.pressed instanceof Set
+        ? new Set(input.pressed)
+        : new Set([...input.keys].filter((k) => !app.prevKeys.has(k)));
+    // Use the input module's latched click (set on mousedown, cleared by
+    // endFrame) so a fast click between frames is not missed; fall back to
+    // the down-edge for inputs without the latch.
+    const clickedNow =
+      typeof input.consumeClick === 'function'
+        ? input.consumeClick()
+        : input.mouse.down && !app.prevMouseDown;
+    if (clickedNow) {
+      app.clicked = { x: input.mouse.x, y: input.mouse.y };
+    }
+    if (pressed('KeyM')) {
+      app.muted = !app.muted;
+      setMuted(app.muted);
+    }
+    if (pressed('KeyH') && state.screen !== 'title') app.helpOpen = !app.helpOpen;
+    if (pressed('Escape')) {
+      if (app.helpOpen) app.helpOpen = false;
+      else if (state.screen === 'match') app.paused = !app.paused;
+      else if (
+        state.screen === 'tournament' &&
+        state.tournament &&
+        (state.tournament.stage === 'semi' || state.tournament.stage === 'final')
+      ) {
+        state.tournament = null;
+        state.screen = 'title';
+      }
+    }
+    if (pressed('KeyP') && state.screen === 'match' && !app.helpOpen) {
+      app.paused = !app.paused;
+    }
+    if (state.screen === 'title') {
+      if (pressed('Enter') || pressed('Digit1')) startMatch();
+      else if (pressed('Digit2')) startShootout();
+      else if (pressed('Digit3')) startTournament();
+      else if (pressed('Digit4')) {
+        state.drill = null;
+        state.screen = 'drill';
+      }
+    }
+    if (state.screen === 'fulltime' && pressed('Enter')) startMatch();
+    if (state.screen === 'tournament' && pressed('Enter')) playNextCupMatch();
+    if (app.clicked) routeClick(app.clicked.x, app.clicked.y);
+    if (!app.paused && !app.helpOpen) {
+      if (state.screen === 'match') updateMatchFrame(dt);
+      else if (state.screen === 'shootout') updateShootoutFrame(dt);
+      else if (state.screen === 'drill') updateDrillFrame(dt);
+    }
+    if (render) render(ctx, app);
+    app.prevKeys = new Set(input.keys);
+    app.prevMouseDown = input.mouse.down;
+    app.clicked = null;
+    // Clear the input module's per-frame latches (click / pressed keys).
+    if (typeof input.endFrame === 'function') input.endFrame();
+  }
+
+  function frame(t) {
+    const dt = Math.min(0.05, Math.max(0.001, (t - last) / 1000 || 0.016));
+    last = t;
+    step(dt);
+    rafId = requestAnimationFrame(frame);
+  }
+
+  function boot() {
+    try {
+      initAudio();
+    } catch {
+      // Audio unlocks on the first user gesture; not fatal.
+    }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const shot = params.get('shot');
+      const seed = Number(params.get('seed') || 1);
+      if (shot && SHOT_NAMES.includes(shot)) stageShot(app, shot, seed);
+    }
+    if (typeof requestAnimationFrame !== 'undefined') {
+      rafId = requestAnimationFrame(frame);
+    }
+  }
+
+  app.step = step;
+  app.boot = boot;
+
+  return app;
 }
 
-function updateDrillScreen(dt) {
-  const d = app.state.drill;
-  if (!d) {
-    app.state.screen = 'title';
-    return;
-  }
-  if (input.wasPressed('Escape')) {
-    app.state.screen = 'title';
-    app.state.drill = null;
-    return;
-  }
-  if (d.phase === 'done') {
-    if (input.wasPressed('Enter')) {
-      app.startDrill(app.state.drillId);
-    }
-    return;
-  }
-  const p = d.player;
-  // Goalkeeper drill: you are the keeper — shuffle on the line, dive on SPACE.
-  if (d.def.id === 'keeper') {
-    const mv = input.moveVector();
-    if (mv.active) {
-      movePlayer(p, mv.dx, mv.dy, dt, false);
-      p.x = clamp(p.x, PITCH.right - 70, PITCH.right - 4);
-    }
-    if (p.dive > 0) {
-      p.dive -= dt;
-      p.y = clamp(p.y + p.diveDir * 340 * dt, PITCH.goalTop - 8, PITCH.goalBottom + 8);
-    }
-    if (input.wasPressed(' ') && p.dive <= 0) {
-      p.dive = 0.45;
-      p.diveDir = d.ball.y >= p.y ? 1 : -1;
-      audio.kick(0.3);
-    }
-    updateDrill(d, dt, weatherById(app.settings.weather));
-    return;
-  }
-  const mv = input.moveVector();
-  if (mv.active) {
-    movePlayer(p, mv.dx, mv.dy, dt, input.sprintHeld());
-    if (p.hasBall) dribbleBall(d.ball, p);
+// ---------------------------------------------------------------------------
+// Auto-boot in the browser. Guarded so importing this module in Node (tests)
+// has no side effects.
+// ---------------------------------------------------------------------------
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const start = () => {
+    const canvas = document.getElementById('game') || document.querySelector('canvas');
+    if (!canvas) return;
+    const app = createApp(canvas);
+    window.__game = app;
+    window.__input = app.input;
+    app.boot();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
   } else {
-    p.vx *= 0.85;
-    p.vy *= 0.85;
-    if (p.hasBall) dribbleBall(d.ball, p);
-  }
-  if (p.hasBall) {
-    if (input.held(' ')) {
-      if (!app.state.charging) {
-        app.state.charging = true;
-        app.state.chargeTime = 0;
-      }
-      app.state.chargeTime += dt;
-      app.state.chargePower = clamp(app.state.chargeTime / 0.9, 0.15, 1);
-    } else if (app.state.charging) {
-      const power = app.state.chargePower;
-      app.state.charging = false;
-      app.state.chargePower = 0;
-      const goalX = PITCH.right;
-      const aimY = PITCH.centerY + (mv.dy || 0) * 70;
-      const ang = Math.atan2(clamp(aimY, PITCH.goalTop + 8, PITCH.goalBottom - 8) - p.y, goalX - p.x);
-      if (d.def.id === 'shooting') drillShoot(d, ang, 380 + power * 320);
-      else drillPass(d, ang, 300 + power * 260);
-      audio.kick(power);
-    }
-    const click = input.consumeClick();
-    if (click) {
-      const ang = Math.atan2(click.y - p.y, click.x - p.x);
-      if (d.def.id === 'shooting') drillShoot(d, ang, 520);
-      else drillPass(d, ang, 420);
-      audio.kick(0.6);
-    }
-  }
-  updateDrill(d, dt, weatherById(app.settings.weather));
-}
-
-function updateShop() {
-  const t = app.state.tournament;
-  if (!t) return;
-  const click = input.consumeClick();
-  if (input.wasPressed('Enter')) {
-    // Continue to the final.
-    t.stage = 'final';
-    app.state.screen = 'tournament';
-    return;
-  }
-  if (!click) return;
-  // Shop buttons: five upgrade rows + a Continue button.
-  for (let i = 0; i < UPGRADES.length; i++) {
-    const rect = { x: 340, y: 108 + i * 52, w: 600, h: 44 };
-    if (hitRect(click.x, click.y, rect)) {
-      if (buyUpgrade(t, UPGRADES[i].id)) audio.coin();
-      else audio.denied();
-      return;
-    }
-  }
-  const cont = { x: 540, y: 388, w: 200, h: 48 };
-  if (hitRect(click.x, click.y, cont)) {
-    audio.click();
-    t.stage = 'final';
-    app.state.screen = 'tournament';
+    start();
   }
 }
-
-// ---------------------------------------------------------------- render --
-
-function render() {
-  const st = app.state;
-  ctx.clearRect(0, 0, 1280, 480);
-  const weather = st.match ? st.match.weather : st.shootout ? st.shootout.weather : weatherById(app.settings.weather);
-  const view = { weather, crowd: st.crowd };
-
-  if (st.screen === 'title') {
-    // Title over a live pitch backdrop (kickoff formation, no play).
-    R.drawPitch(ctx, view, app.time);
-    R.drawTitle(ctx, st, app.time);
-    const buttons = titleButtons();
-    const mx = input.mouse.x;
-    const my = input.mouse.y;
-    buttons.forEach((b, i) => {
-      const subs = ['90 minutes, two halves, glory', 'Five kicks each — nerve test', 'Four clubs, one cup', 'Shooting, passing, dribbling'];
-      R.drawButton(ctx, b, b.label, subs[i], hitRect(mx, my, b), false);
-    });
-    for (const row of settingRows()) {
-      R.drawButton(ctx, row, row.label, null, hitRect(mx, my, row), false);
-    }
-    // Team line-up preview under the settings.
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.font = '14px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    const home = teamById(app.settings.homeId);
-    const away = teamById(app.settings.awayId);
-    ctx.fillText(`${home.name}  vs  ${away.name}   •   ${home.motto}`, 640, 404);
-    ctx.fillStyle = '#8fd0ff';
-    ctx.font = '13px system-ui, sans-serif';
-    ctx.fillText(headToHeadLine(home.name, away.name, home.id, away.id), 640, 426);
-    return;
-  }
-
-  if (st.screen === 'drillSelect') {
-    R.drawPitch(ctx, view, app.time);
-    R.dimScreen(ctx, 0.62);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd23f';
-    ctx.font = 'bold 34px system-ui, sans-serif';
-    ctx.fillText('THE PRACTICE GROUND', 640, 80);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '15px system-ui, sans-serif';
-    ctx.fillText('Sharpen the skills the match needs. Move with WASD / arrows, SPACE or click to shoot and pass.', 640, 110);
-    DRILLS.forEach((d, i) => {
-      const rect = { x: 340, y: 140 + i * 64, w: 600, h: 56 };
-      R.drawButton(ctx, rect, d.name, d.blurb, hitRect(input.mouse.x, input.mouse.y, rect), false);
-    });
-    R.drawButton(ctx, { x: 540, y: 414, w: 200, h: 48 }, 'Back to Title', null, hitRect(input.mouse.x, input.mouse.y, { x: 540, y: 414, w: 200, h: 48 }), false);
-    return;
-  }
-
-  if (st.screen === 'drill') {
-    const d = st.drill;
-    if (!d) return;
-    R.drawPitch(ctx, view, app.time);
-    R.drawCornerFlags(ctx, app.time);
-    if (d.def.id === 'keeper' && d.shooter) {
-      const shooter = {
-        x: d.shooter.x, y: d.shooter.y, team: 'away', num: 9, facing: 0,
-        stamina: 100, hasBall: false, dive: 0, diveDir: 0, pos: 'FW', name: 'Shooter',
-      };
-      R.drawPlayer(ctx, shooter, false, app.time, teamById(app.settings.awayId));
-    }
-    R.drawPlayer(ctx, d.player, true, app.time, teamById(app.settings.homeId));
-    R.drawBall(ctx, d.ball, app.time);
-    R.drawDrill(ctx, d, app.time);
-    if (app.state.charging) R.drawShotPower(ctx, app.state.chargePower);
-    return;
-  }
-
-  if (st.screen === 'tournament') {
-    R.drawPitch(ctx, view, app.time);
-    R.drawTournament(ctx, st.tournament, app.time);
-    return;
-  }
-
-  if (st.screen === 'shop') {
-    R.drawPitch(ctx, view, app.time);
-    R.drawShop(ctx, st.tournament, app.time, -1);
-    const t = st.tournament;
-    UPGRADES.forEach((u, i) => {
-      const rect = { x: 340, y: 108 + i * 52, w: 600, h: 44 };
-      const lvl = t.upgrades[u.id];
-      const afford = t.coins >= u.cost && lvl < u.max;
-      const label = `${u.name}  •  ${lvl}/${u.max}  •  ${u.cost} coins`;
-      R.drawButton(ctx, rect, label, u.blurb, hitRect(input.mouse.x, input.mouse.y, rect), false);
-      if (!afford) {
-        ctx.fillStyle = 'rgba(6,12,24,0.35)';
-        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-      }
-    });
-    R.drawButton(ctx, { x: 540, y: 388, w: 200, h: 48 }, 'Continue to the Final', null, hitRect(input.mouse.x, input.mouse.y, { x: 540, y: 388, w: 200, h: 48 }), false);
-    return;
-  }
-
-  if (st.screen === 'champion') {
-    R.drawPitch(ctx, view, app.time);
-    R.drawChampion(ctx, st.tournament, app.time);
-    R.drawParticles(ctx, st.particles);
-    return;
-  }
-
-  if (st.screen === 'shootout') {
-    const s = st.shootout;
-    R.drawPitch(ctx, { weather: s.weather, crowd: st.crowd }, app.time);
-    drawShootoutScene(ctx, s);
-    R.drawScoreboard(ctx, null, s, 'shootout', app.time);
-    R.drawShootoutHUD(ctx, s, app.time);
-    R.drawCommentary(ctx, s.log.map((text) => ({ text })), app.time);
-    if (app.state.charging) R.drawShotPower(ctx, app.state.chargePower);
-    R.drawParticles(ctx, st.particles);
-    return;
-  }
-
-  if (st.screen === 'match' || st.screen === 'fulltime' || st.screen === 'pause') {
-    const m = st.match;
-    if (!m) return;
-    R.drawPitch(ctx, { weather: m.weather, crowd: st.crowd }, app.time);
-    R.drawCornerFlags(ctx, app.time);
-    R.drawPitchWear(ctx, { wear: st.wear });
-    R.drawStandFlags(ctx, app.time, st.crowd.excitement);
-    // Players: away first so the home side draws on top.
-    const controlled = controlledPlayer();
-    for (const p of m.awayPlayers) R.drawPlayer(ctx, p, false, app.time, m.awayTeam);
-    for (const p of m.homePlayers) R.drawPlayer(ctx, p, p === controlled, app.time, m.homeTeam);
-    R.drawBall(ctx, m.ball, app.time);
-    R.drawScoreboard(ctx, m, null, app.state.tournament ? 'tournament' : 'match', app.time);
-    R.drawCommentary(ctx, m.log, app.time);
-    // Tactics strip, top-left under the stands.
-    if (st.tactics) {
-      ctx.fillStyle = 'rgba(8,18,32,0.75)';
-      ctx.fillRect(8, 8, 250, 22);
-      ctx.fillStyle = '#8fd0ff';
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(tacticsSummary(st.tactics) + '  (N/B)', 14, 19);
-      ctx.textAlign = 'center';
-    }
-    if (m.phase === 'goal') R.drawGoalBanner(ctx, m, app.time);
-    if (m.phase === 'kickoff') {
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.font = 'bold 20px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(m.half === 1 ? 'KICK-OFF' : 'SECOND HALF', 640, 122);
-    }
-    if (m.phase === 'halftime') {
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.font = 'bold 20px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('HALF-TIME', 640, 122);
-    }
-    if (app.state.charging) R.drawShotPower(ctx, app.state.chargePower);
-    if (st.chant) R.drawCrowdChant(ctx, st.chant, app.time);
-    R.drawParticles(ctx, st.particles);
-    if (st.screen === 'fulltime') {
-      R.drawFullTime(ctx, m, m.coinsEarned, app.time);
-      // The newspaper report under the stats.
-      const rep = st.report;
-      if (rep) {
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#ffd23f';
-        ctx.font = 'bold 16px system-ui, sans-serif';
-        ctx.fillText(rep.headline, 640, 386);
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        ctx.font = '14px system-ui, sans-serif';
-        ctx.fillText(`Man of the match: ${rep.motm.name} (${rep.motm.pos}) — ${rep.motm.verdict}`, 640, 410);
-        ctx.fillStyle = '#8fd0ff';
-        ctx.font = '13px system-ui, sans-serif';
-        ctx.fillText(tacticsVerdict(st.tactics || { mentality: 'balanced', pressing: 'medium', subsMade: 0 }, m.result, m.scoreHome, m.scoreAway), 640, 432);
-      }
-    }
-    if (st.screen === 'pause') R.drawPause(ctx);
-    return;
-  }
-
-  if (st.screen === 'help') {
-    // Help draws over the previous screen's backdrop.
-    R.drawPitch(ctx, view, app.time);
-    R.drawHelp(ctx);
-  }
-}
-
-function drawShootoutScene(ctx, s) {
-  // The goal on the right, keeper on the line, ball on the spot, kicker.
-  const home = s.homeTeam;
-  const kicker = { x: s.ball.x - 46, y: s.ball.y + 26, team: s.turn, num: 9, facing: 0, stamina: 100, hasBall: false, dive: 0, diveDir: 0, pos: 'FW', name: s.kickerName };
-  // Keeper: drawn as a player with a dive lean.
-  const keeper = {
-    x: PITCH.right - 8, y: s.keeperY, team: s.turn === 'home' ? 'away' : 'home',
-    num: 1, facing: Math.PI, stamina: 100, hasBall: false,
-    dive: s.keeperDive, diveDir: s.keeperDiveDir, pos: 'GK',
-  };
-  const keeperTeam = s.turn === 'home' ? s.awayTeam : s.homeTeam;
-  // The rest of both teams watch from the centre circle, as they do.
-  const watchers = [
-    { x: 600, y: 180, team: 'home', num: 4 }, { x: 640, y: 300, team: 'home', num: 8 },
-    { x: 680, y: 200, team: 'home', num: 10 }, { x: 600, y: 300, team: 'away', num: 5 },
-    { x: 660, y: 170, team: 'away', num: 7 }, { x: 700, y: 300, team: 'away', num: 11 },
-  ];
-  for (const w of watchers) {
-    R.drawPlayer(ctx, {
-      x: w.x, y: w.y, team: w.team, num: w.num, facing: 0, stamina: 100,
-      hasBall: false, dive: 0, diveDir: 0, pos: 'MF',
-    }, false, app.time, w.team === 'home' ? home : s.awayTeam);
-  }
-  R.drawPlayer(ctx, keeper, false, app.time, keeperTeam);
-  R.drawPlayer(ctx, kicker, true, app.time, s.turn === 'home' ? home : s.awayTeam);
-  R.drawBall(ctx, s.ball, app.time);
-  // The penalty spot.
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  ctx.beginPath();
-  ctx.arc(PITCH.right - 190, PITCH.centerY, 3, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-// ------------------------------------------------------------------ loop --
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  update(dt);
-  render();
-  input.endFrame();
-  if (!app.shotReady && app.state.screen !== 'title') {
-    app.shotReady = true;
-    window.__shotReady = true;
-  }
-  requestAnimationFrame(frame);
-}
-
-// ------------------------------------------------------- screenshot staging --
-
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number(params.get('seed') || '0');
-if (shot) {
-  // Stage first, then start the loop: the shot state must exist on frame one.
-  stageShot(app, shot);
-  app.shotReady = false;
-  window.__shotReady = false;
-  // Give the staged state one rendered frame, then signal readiness.
-  setTimeout(() => {
-    window.__shotReady = true;
-  }, 600);
-}
-
-window.__game = app;
-window.__input = input;
-requestAnimationFrame(frame);

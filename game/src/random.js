@@ -1,65 +1,56 @@
-// random.js — one job: deterministic randomness and the small numeric
-// helpers every other module leans on. A seeded generator keeps staged
-// screenshots and replays reproducible; the rest is plain arithmetic.
+// Striker Sunset — seeded randomness and small math helpers.
+// Deterministic: two generators built from the same seed produce the same
+// sequence, which keeps replays, drills and shootouts reproducible.
 
-export function mulberry32(seed) {
-  let state = seed >>> 0;
-  return function next() {
-    state |= 0;
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-export function makeRng(seed) {
-  const next = mulberry32(seed);
-  return {
-    next,
-    range(min, max) {
-      return min + (max - min) * next();
-    },
-    int(min, max) {
-      // Inclusive on both ends.
-      return Math.floor(min + (max - min + 1) * next());
-    },
-    pick(list) {
-      return list[Math.floor(next() * list.length)];
-    },
-    chance(p) {
-      return next() < p;
-    },
-    sign() {
-      return next() < 0.5 ? -1 : 1;
-    },
-  };
-}
-
-export function clamp(v, lo, hi) {
-  if (v < lo) return lo;
-  if (v > hi) return hi;
-  return v;
+export function clamp(value, min, max) {
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
 }
 
 export function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
-export function dist(ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  return Math.hypot(dx, dy);
+export function dist(x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  return Math.sqrt(dx * dx + dy * dy);
 }
 
-export function angleTo(ax, ay, bx, by) {
-  return Math.atan2(by - ay, bx - ax);
+export function angleTo(x1, y1, x2, y2) {
+  return Math.atan2(y2 - y1, x2 - x1);
 }
 
-// Fill {placeholders} in a template string from a vars object.
-export function fill(template, vars) {
-  return template.replace(/\{(\w+)\}/g, (_, key) => {
-    const value = vars[key];
-    return value === undefined ? '' : value;
-  });
+// Mulberry32 — a tiny, fast seeded generator with a good spread.
+export function createRng(seed) {
+  let state = (seed >>> 0) || 0x9e3779b9;
+  function next() {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  function range(min, max) {
+    return min + next() * (max - min);
+  }
+  function int(min, max) {
+    // Inclusive on both ends, matching how the match code asks for dice.
+    // Guard a reversed range so a caller typo cannot loop or return NaN.
+    if (max < min) [min, max] = [max, min];
+    return Math.floor(next() * (max - min + 1)) + min;
+  }
+  function pick(list) {
+    if (!list || list.length === 0) return undefined;
+    return list[Math.floor(next() * list.length)];
+  }
+  return { next, range, int, pick, random: next, seed };
 }
+
+export const createSeededRandom = createRng;
+export const seededRandom = createRng;
+export const makeRng = createRng;
+export const Random = createRng;
+
+export default createRng;

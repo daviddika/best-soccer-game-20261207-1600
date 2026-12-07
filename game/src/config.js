@@ -1,9 +1,7 @@
-// config.js — one job: every tunable number and every line of text the
-// game needs, in one place. All clubs, players and stadiums are invented
-// for this game; none of them belong to a real team.
+// Striker Sunset — shared configuration.
+// Every club, formation, difficulty, weather variant, upgrade, chant and
+// commentary pool the game needs. All names are invented for this game.
 
-// The canvas is 1280x480. The stands eat the top and bottom strips, so the
-// playable pitch is the inset rectangle below.
 export const PITCH = {
   width: 1280,
   height: 480,
@@ -14,435 +12,302 @@ export const PITCH = {
   goalTop: 184,
   goalBottom: 296,
   goalDepth: 26,
+  centreX: 640,
+  centreY: 240,
+  // Aliases: other modules spell the centre cx/cy or centerX/centerY and
+  // the goal mouth goalMouthTop/goalMouthBottom. Without these the keeper
+  // positioning and shootout aim read undefined and produce NaN.
+  cx: 640,
+  cy: 240,
   centerX: 640,
   centerY: 240,
+  goalMouthTop: 184,
+  goalMouthBottom: 296,
 };
 
-// A half lasts 90 real seconds on screen and stands for 45 match minutes.
-export const MATCH = {
-  halfSeconds: 90,
-  halfMinutes: 45,
-  kickoffCountdown: 1.2,
-  goalCelebration: 3.0,
-  halftimePause: 4.0,
-  shootoutRounds: 5,
-};
+// A squad entry: { name, pos, num, rating }.
+// pos is GK, DF, MF or FW. homeX/homeY live on the formation spot, not here.
 
-// ------------------------------------------------------------------ teams --
-// Eight invented clubs for the Harbor Lights Cup. Squad rows are
-// [name, position, shirt number, rating]; the helper below turns them into
-// player records. Each club has a home and an away kit, a playing style
-// that nudges its AI, and a seven-player squad: a keeper plus six outfield.
-
-function squad(rows) {
-  return rows.map(([name, pos, num, rating]) => ({ name, pos, num, rating }));
-}
-
-function club(id, name, short, city, home, homeTrim, away, awayTrim, style, attack, defence, speed, motto, rows) {
-  return {
-    id, name, short, city,
-    home, homeTrim, away, awayTrim,
-    style, attack, defence, speed, motto,
-    squad: squad(rows),
-  };
-}
-
-export const TEAMS = [
-  club('harbor', 'Harbor FC', 'HAR', 'Portside',
-    '#1d7fd6', '#ffffff', '#f2f2f2', '#1d7fd6',
-    'balanced', 72, 70, 71, 'The tide never stops.', [
-      ['Marlo Vane', 'GK', 1, 74],
-      ['Tomas Rill', 'DF', 4, 71],
-      ['Juno Pike', 'DF', 3, 70],
-      ['Kessa Marlowe', 'MF', 8, 73],
-      ['Idris Cole', 'MF', 6, 72],
-      ['Sana Whitfield', 'MF', 10, 76],
-      ['Bram Okafor', 'FW', 9, 78],
-    ]),
-  club('ember', 'Ember United', 'EMB', 'Ashford',
-    '#d63a1d', '#ffd23f', '#232323', '#ffd23f',
-    'attacking', 78, 64, 74, 'Burn bright, finish brighter.', [
-      ['Rurik Ash', 'GK', 1, 70],
-      ['Dario Flint', 'DF', 2, 66],
-      ['Mira Solano', 'DF', 5, 68],
-      ['Petra Kovac', 'MF', 7, 74],
-      ['Leif Anders', 'MF', 8, 72],
-      ['Noor Haddad', 'MF', 11, 77],
-      ['Cato Reyes', 'FW', 9, 80],
-    ]),
-  club('cobalt', 'Cobalt Rovers', 'COB', 'Northgate',
-    '#232a8f', '#8fd0ff', '#8fd0ff', '#232a8f',
-    'defensive', 66, 79, 68, 'A wall with boots on.', [
-      ['Hale Brennan', 'GK', 1, 78],
-      ['Oskar Lindt', 'DF', 4, 76],
-      ['Femi Adeyemi', 'DF', 3, 75],
-      ['Greta Voss', 'MF', 6, 70],
-      ['Silas Grant', 'MF', 8, 71],
-      ['Yuki Tanaka', 'MF', 10, 73],
-      ['Dmitri Volkov', 'FW', 9, 72],
-    ]),
-  club('meadow', 'Meadowlark Town', 'MEA', 'Larkfield',
-    '#2e9e4f', '#ffffff', '#fff3c4', '#2e9e4f',
-    'passing', 71, 69, 73, 'Keep it on the grass.', [
-      ['Alba Ferrer', 'GK', 1, 72],
-      ['Nils Berger', 'DF', 2, 69],
-      ['Rosa Delgado', 'DF', 5, 70],
-      ['Theo Marchetti', 'MF', 6, 74],
-      ['Ines Duarte', 'MF', 8, 75],
-      ['Felix Bauer', 'MF', 7, 71],
-      ['Omar Farouk', 'FW', 9, 76],
-    ]),
-  club('atlas', 'Atlas Athletic', 'ATL', 'Stonebridge',
-    '#f2a900', '#1a1a1a', '#1a1a1a', '#f2a900',
-    'physical', 73, 72, 66, 'Carry the game.', [
-      ['Boris Kane', 'GK', 1, 73],
-      ['Vera Novak', 'DF', 3, 73],
-      ['Marcus Hale', 'DF', 4, 72],
-      ['Zara Ahmed', 'MF', 6, 72],
-      ['Pavel Orlov', 'MF', 8, 70],
-      ['Lena Fischer', 'MF', 10, 74],
-      ['Kwame Mensah', 'FW', 9, 77],
-    ]),
-  club('zephyr', 'Zephyr City', 'ZEP', 'Windhaven',
-    '#7b2fbe', '#e0b3ff', '#e0b3ff', '#7b2fbe',
-    'counter', 70, 68, 80, 'Gone before you blink.', [
-      ['Iris Chen', 'GK', 1, 71],
-      ['Hugo Weiss', 'DF', 2, 67],
-      ['Amara Diallo', 'DF', 5, 69],
-      ['Ravi Patel', 'MF', 6, 73],
-      ['Sofia Rossi', 'MF', 8, 74],
-      ['Elias Ford', 'MF', 11, 75],
-      ['Nadia Karim', 'FW', 9, 78],
-    ]),
-  club('coral', 'Coral Coast', 'COR', 'Salt Bay',
-    '#ff7a9e', '#0b3d5c', '#0b3d5c', '#ff7a9e',
-    'flair', 76, 65, 75, 'Play it beautiful.', [
-      ['Mateo Luna', 'GK', 1, 69],
-      ['Chloe Dubois', 'DF', 3, 67],
-      ['Anders Holm', 'DF', 4, 68],
-      ['Priya Nair', 'MF', 7, 75],
-      ['Jonas Beck', 'MF', 8, 73],
-      ['Aisha Bello', 'MF', 10, 76],
-      ['Lucas Meyer', 'FW', 9, 79],
-    ]),
-  club('frost', 'Frostvale FC', 'FRO', 'Snowline',
-    '#bfe9ff', '#0d4d7a', '#0d4d7a', '#bfe9ff',
-    'disciplined', 69, 74, 69, 'Cold heads, warm feet.', [
-      ['Erik Sorensen', 'GK', 1, 75],
-      ['Hanna Larsen', 'DF', 2, 74],
-      ['Owen Clarke', 'DF', 5, 72],
-      ['Marta Silva', 'MF', 6, 71],
-      ['Tariq Aziz', 'MF', 8, 72],
-      ['Elsa Berg', 'MF', 7, 73],
-      ['Viktor Hale', 'FW', 9, 75],
-    ]),
+export const CLUBS = [
+  {
+    id: "harbor",
+    name: "Harbor FC",
+    short: "HAR",
+    style: "balanced",
+    kit: "blue",
+    kitColor: "#2563eb",
+    squad: [
+      { name: "Marlo Vane", pos: "GK", num: 1, rating: 74 },
+      { name: "Tomas Rill", pos: "DF", num: 4, rating: 71 },
+      { name: "Juno Pike", pos: "DF", num: 3, rating: 70 },
+      { name: "Kessa Marlowe", pos: "MF", num: 8, rating: 73 },
+      { name: "Idris Cole", pos: "MF", num: 6, rating: 72 },
+      { name: "Sana Whitfield", pos: "MF", num: 10, rating: 76 },
+      { name: "Bram Okafor", pos: "FW", num: 9, rating: 78 },
+    ],
+  },
+  {
+    id: "ember",
+    name: "Ember United",
+    short: "EMB",
+    style: "attacking",
+    kit: "red",
+    kitColor: "#dc2626",
+    squad: [
+      { name: "Rurik Ash", pos: "GK", num: 1, rating: 70 },
+      { name: "Dario Flint", pos: "DF", num: 2, rating: 66 },
+      { name: "Mira Solano", pos: "DF", num: 5, rating: 68 },
+      { name: "Petra Kovac", pos: "MF", num: 7, rating: 74 },
+      { name: "Leif Anders", pos: "MF", num: 8, rating: 72 },
+      { name: "Noor Haddad", pos: "MF", num: 11, rating: 77 },
+      { name: "Cato Reyes", pos: "FW", num: 9, rating: 80 },
+    ],
+  },
+  {
+    id: "cobalt",
+    name: "Cobalt Rovers",
+    short: "COB",
+    style: "defensive",
+    kit: "navy",
+    kitColor: "#1e3a8a",
+    squad: [
+      { name: "Silas Quill", pos: "GK", num: 1, rating: 73 },
+      { name: "Orin Voss", pos: "DF", num: 2, rating: 70 },
+      { name: "Hana Drey", pos: "DF", num: 3, rating: 69 },
+      { name: "Felix Brand", pos: "DF", num: 4, rating: 71 },
+      { name: "Milo Tanner", pos: "MF", num: 6, rating: 68 },
+      { name: "Anya Sorel", pos: "MF", num: 8, rating: 72 },
+      { name: "Dane Mercer", pos: "FW", num: 9, rating: 75 },
+    ],
+  },
+  {
+    id: "meadow",
+    name: "Meadowlark Town",
+    short: "MEA",
+    style: "passing",
+    kit: "green",
+    kitColor: "#16a34a",
+    squad: [
+      { name: "Wren Halloway", pos: "GK", num: 1, rating: 71 },
+      { name: "Theo Bramble", pos: "DF", num: 2, rating: 68 },
+      { name: "Ivy Sloane", pos: "DF", num: 5, rating: 70 },
+      { name: "Rowan Kett", pos: "MF", num: 6, rating: 74 },
+      { name: "Lark Finch", pos: "MF", num: 8, rating: 75 },
+      { name: "Elif Maren", pos: "MF", num: 10, rating: 73 },
+      { name: "Jasper Wold", pos: "FW", num: 9, rating: 76 },
+    ],
+  },
+  {
+    id: "atlas",
+    name: "Atlas City",
+    short: "ATL",
+    style: "physical",
+    kit: "amber",
+    kitColor: "#d97706",
+    squad: [
+      { name: "Bruno Kade", pos: "GK", num: 1, rating: 72 },
+      { name: "Gus Harlow", pos: "DF", num: 2, rating: 69 },
+      { name: "Rosa Venn", pos: "DF", num: 4, rating: 71 },
+      { name: "Magnus Thorne", pos: "MF", num: 5, rating: 73 },
+      { name: "Kip Donnelly", pos: "MF", num: 7, rating: 70 },
+      { name: "Sable Frost", pos: "MF", num: 8, rating: 74 },
+      { name: "Otto Lindqvist", pos: "FW", num: 9, rating: 79 },
+    ],
+  },
+  {
+    id: "zephyr",
+    name: "Zephyr Athletic",
+    short: "ZEP",
+    style: "counter",
+    kit: "teal",
+    kitColor: "#0d9488",
+    squad: [
+      { name: "Nia Gale", pos: "GK", num: 1, rating: 70 },
+      { name: "Cole Ashby", pos: "DF", num: 3, rating: 67 },
+      { name: "Faye Lindon", pos: "DF", num: 4, rating: 69 },
+      { name: "Hugo Vale", pos: "MF", num: 6, rating: 71 },
+      { name: "Tara Swift", pos: "MF", num: 7, rating: 75 },
+      { name: "Ezra Moon", pos: "MF", num: 10, rating: 74 },
+      { name: "Lena Cross", pos: "FW", num: 9, rating: 77 },
+    ],
+  },
+  {
+    id: "coral",
+    name: "Coral Coast",
+    short: "COR",
+    style: "flair",
+    kit: "coral",
+    kitColor: "#f97316",
+    squad: [
+      { name: "Marina Solis", pos: "GK", num: 1, rating: 69 },
+      { name: "Dune Harper", pos: "DF", num: 2, rating: 67 },
+      { name: "Paloma Reyes", pos: "DF", num: 3, rating: 70 },
+      { name: "Rio Castellan", pos: "MF", num: 6, rating: 73 },
+      { name: "Skye Delgado", pos: "MF", num: 8, rating: 76 },
+      { name: "Corin Vale", pos: "MF", num: 10, rating: 72 },
+      { name: "Zola Mariner", pos: "FW", num: 9, rating: 78 },
+    ],
+  },
+  {
+    id: "frost",
+    name: "Frostvale United",
+    short: "FRO",
+    style: "defensive",
+    kit: "ice",
+    kitColor: "#7dd3fc",
+    squad: [
+      { name: "Ivar Snow", pos: "GK", num: 1, rating: 75 },
+      { name: "Birgit Hale", pos: "DF", num: 2, rating: 71 },
+      { name: "Sven Arlo", pos: "DF", num: 3, rating: 70 },
+      { name: "Freya Nott", pos: "DF", num: 5, rating: 69 },
+      { name: "Kari Solberg", pos: "MF", num: 6, rating: 72 },
+      { name: "Emil Frost", pos: "MF", num: 8, rating: 71 },
+      { name: "Aldis Rune", pos: "FW", num: 9, rating: 74 },
+    ],
+  },
 ];
 
-export function teamById(id) {
-  for (const t of TEAMS) if (t.id === id) return t;
-  return TEAMS[0];
+// Alias used by several importers.
+export const TEAMS = CLUBS;
+
+export function findTeamById(id) {
+  return CLUBS.find((c) => c.id === id) || CLUBS[0];
 }
+export const getTeamById = findTeamById;
+export const findClubById = findTeamById;
 
-// ------------------------------------------------------------- formations --
-// Spots are fractions of the pitch (0..1 across, 0..1 down) for the team
-// attacking to the right; the other side mirrors them. Index 0 is the
-// keeper. Seven-a-side shapes: keeper plus six outfield players.
-
+// Formation spots as pitch fractions: x 0 = own goal line, x 1 = opponent
+// goal line; y 0 = top touchline, y 1 = bottom touchline. Index 0 is the
+// goalkeeper. The away team mirrors x (1 - x).
 export const FORMATIONS = {
-  '2-3-1': [
-    { x: 0.05, y: 0.50 },
-    { x: 0.26, y: 0.28 }, { x: 0.26, y: 0.72 },
-    { x: 0.46, y: 0.22 }, { x: 0.44, y: 0.50 }, { x: 0.46, y: 0.78 },
-    { x: 0.70, y: 0.50 },
+  "2-3-1": [
+    { x: 0.05, y: 0.5, pos: "GK" },
+    { x: 0.22, y: 0.28, pos: "DF" },
+    { x: 0.22, y: 0.72, pos: "DF" },
+    { x: 0.45, y: 0.22, pos: "MF" },
+    { x: 0.45, y: 0.5, pos: "MF" },
+    { x: 0.45, y: 0.78, pos: "MF" },
+    { x: 0.68, y: 0.5, pos: "FW" },
   ],
-  '3-2-1': [
-    { x: 0.05, y: 0.50 },
-    { x: 0.24, y: 0.20 }, { x: 0.22, y: 0.50 }, { x: 0.24, y: 0.80 },
-    { x: 0.46, y: 0.32 }, { x: 0.46, y: 0.68 },
-    { x: 0.70, y: 0.50 },
+  "3-2-1": [
+    { x: 0.05, y: 0.5, pos: "GK" },
+    { x: 0.22, y: 0.2, pos: "DF" },
+    { x: 0.22, y: 0.5, pos: "DF" },
+    { x: 0.22, y: 0.8, pos: "DF" },
+    { x: 0.46, y: 0.32, pos: "MF" },
+    { x: 0.46, y: 0.68, pos: "MF" },
+    { x: 0.68, y: 0.5, pos: "FW" },
   ],
-  '2-2-2': [
-    { x: 0.05, y: 0.50 },
-    { x: 0.26, y: 0.30 }, { x: 0.26, y: 0.70 },
-    { x: 0.47, y: 0.30 }, { x: 0.47, y: 0.70 },
-    { x: 0.70, y: 0.30 }, { x: 0.70, y: 0.70 },
+  "2-2-2": [
+    { x: 0.05, y: 0.5, pos: "GK" },
+    { x: 0.22, y: 0.28, pos: "DF" },
+    { x: 0.22, y: 0.72, pos: "DF" },
+    { x: 0.46, y: 0.3, pos: "MF" },
+    { x: 0.46, y: 0.7, pos: "MF" },
+    { x: 0.66, y: 0.32, pos: "FW" },
+    { x: 0.66, y: 0.68, pos: "FW" },
   ],
-  '1-3-2': [
-    { x: 0.05, y: 0.50 },
-    { x: 0.24, y: 0.50 },
-    { x: 0.44, y: 0.20 }, { x: 0.42, y: 0.50 }, { x: 0.44, y: 0.80 },
-    { x: 0.70, y: 0.32 }, { x: 0.70, y: 0.68 },
+  "1-3-2": [
+    { x: 0.05, y: 0.5, pos: "GK" },
+    { x: 0.24, y: 0.5, pos: "DF" },
+    { x: 0.44, y: 0.2, pos: "MF" },
+    { x: 0.44, y: 0.5, pos: "MF" },
+    { x: 0.44, y: 0.8, pos: "MF" },
+    { x: 0.66, y: 0.32, pos: "FW" },
+    { x: 0.66, y: 0.68, pos: "FW" },
   ],
 };
-
 export const FORMATION_NAMES = Object.keys(FORMATIONS);
 
-// ------------------------------------------------------------- difficulty --
+export function findFormationByName(name) {
+  return FORMATIONS[name] || FORMATIONS["2-3-1"];
+}
 
 export const DIFFICULTIES = [
-  {
-    id: 'amateur', label: 'Amateur',
-    blurb: 'A gentle first kickabout. The other side presses softly and its keeper naps a little.',
-    aiSpeed: 0.82, aiReact: 0.55, keeperSkill: 0.45, passError: 0.16, tackle: 0.45,
-  },
-  {
-    id: 'pro', label: 'Pro',
-    blurb: 'A proper contest. Quick pressing, clever runs, a keeper who reads the game.',
-    aiSpeed: 0.97, aiReact: 0.8, keeperSkill: 0.65, passError: 0.09, tackle: 0.65,
-  },
-  {
-    id: 'world', label: 'World Class',
-    blurb: 'No mercy. The opposition hunts in packs and punishes every loose touch.',
-    aiSpeed: 1.08, aiReact: 1.0, keeperSkill: 0.82, passError: 0.05, tackle: 0.85,
-  },
+  { id: "amateur", name: "Amateur", passError: 0.6, aiSpeed: 0.88, keeperReaction: 0.75 },
+  { id: "pro", name: "Pro", passError: 1.0, aiSpeed: 1.0, keeperReaction: 1.0 },
+  { id: "world", name: "World Class", passError: 1.4, aiSpeed: 1.12, keeperReaction: 1.25 },
 ];
 
-export function difficultyById(id) {
-  for (const d of DIFFICULTIES) if (d.id === id) return d;
-  return DIFFICULTIES[1];
+export function findDifficultyById(id) {
+  return DIFFICULTIES.find((d) => d.id === id) || DIFFICULTIES[1];
 }
-
-// ---------------------------------------------------------------- weather --
+export const getDifficultyById = findDifficultyById;
 
 export const WEATHER = [
-  { id: 'clear', label: 'Clear Day', blurb: 'Sunshine on the stripes. The ball zips along the grass.', friction: 0.985, bounce: 0.55 },
-  { id: 'rain', label: 'Rainy Night', blurb: 'A slick pitch under the lights. Passes skid and shots stay low.', friction: 0.992, bounce: 0.42 },
-  { id: 'dusk', label: 'Floodlit Dusk', blurb: 'Golden hour under the floodlights. The crowd is loudest at dusk.', friction: 0.985, bounce: 0.55 },
+  { id: "clear", name: "Clear Day", friction: 0.985, bounce: 0.55, label: "Clear Day" },
+  { id: "rain", name: "Rainy Night", friction: 0.992, bounce: 0.42, label: "Rainy Night" },
+  { id: "dusk", name: "Floodlit Dusk", friction: 0.985, bounce: 0.55, label: "Floodlit Dusk" },
 ];
+export const WEATHER_VARIANTS = WEATHER;
 
-export function weatherById(id) {
-  for (const w of WEATHER) if (w.id === id) return w;
-  return WEATHER[0];
+export function findWeatherById(id) {
+  return WEATHER.find((w) => w.id === id) || WEATHER[0];
 }
-
-// -------------------------------------------------------------- upgrades --
-// Tournament shop: coins are earned for goals and wins, spent between rounds.
+export const getWeatherById = findWeatherById;
 
 export const UPGRADES = [
-  { id: 'boots', name: 'Swift Boots', cost: 30, max: 3, blurb: '+6% sprint speed per level. Your wingers will feel it first.' },
-  { id: 'strike', name: 'Striker Instinct', cost: 40, max: 3, blurb: '+8% shot power and +5% accuracy per level.' },
-  { id: 'lungs', name: 'Iron Lungs', cost: 25, max: 3, blurb: 'Stamina drains 20% slower and refills 20% faster per level.' },
-  { id: 'wall', name: 'The Wall', cost: 35, max: 3, blurb: 'Your keeper dives further and reacts sooner per level.' },
-  { id: 'vision', name: 'Playmaker Vision', cost: 30, max: 3, blurb: 'Passes fly straighter and teammates make smarter runs per level.' },
+  { id: "boots", name: "Swift Boots", cost: 30, max: 3, desc: "+6% sprint speed per level" },
+  { id: "strike", name: "Striker Instinct", cost: 40, max: 3, desc: "+shot power and accuracy per level" },
+  { id: "lungs", name: "Iron Lungs", cost: 25, max: 3, desc: "Stamina drains 20% slower and refills 20% faster per level" },
+  { id: "wall", name: "The Wall", cost: 35, max: 3, desc: "Keeper dives further and reacts sooner per level" },
+  { id: "vision", name: "Playmaker Vision", cost: 30, max: 3, desc: "Passes fly straighter per level" },
 ];
+export const UPGRADE_LIST = UPGRADES;
 
-export const COIN_REWARDS = { goal: 10, win: 50, draw: 20, cleanSheet: 25, shootoutWin: 40 };
-
-// ------------------------------------------------------------ commentary --
-// The commentator's lines. {home} / {away} are the short names, {player} a
-// scorer, {min} the match minute. Kept in pools so no two matches sound alike.
-
-export const COMMENTARY = {
-  kickoff: [
-    'And we are underway at the Harbor Lights Arena!',
-    'The referee blows the whistle — {home} against {away} is on!',
-    'A full house tonight, and the ball is rolling.',
-    'Both sides look up for this one. Kick-off!',
-  ],
-  goal: [
-    'GOAL! {player} finds the net and the crowd erupts!',
-    'It is in! {player} buries it — what a finish!',
-    'GOAL for {home}! The net ripples and the stands are bouncing!',
-    'Clinical! {player} picks a corner and scores!',
-    'The crowd is on its feet — {player} has scored!',
-    'A thunderbolt! {player} leaves the keeper with no chance!',
-  ],
-  save: [
-    'What a save! The keeper gets a strong hand to it.',
-    'Denied! Brilliant goalkeeping at full stretch.',
-    'The keeper reads it perfectly and turns it away.',
-    'So close — but the keeper says no!',
-  ],
-  miss: [
-    'Just wide! Inches away from the opener.',
-    'Over the bar — the striker will want that one back.',
-    'It flashes across the face of goal and away.',
-    'A big chance goes begging!',
-  ],
-  tackle: [
-    'A crunching tackle wins it back cleanly.',
-    'Strong challenge — the ball is loose again.',
-    'Perfectly timed slide, and the move breaks down.',
-  ],
-  pass: [
-    'Neat one-touch football down the flank.',
-    'A sweeping pass switches the play.',
-    'Patient build-up as they probe for an opening.',
-  ],
-  halftime: [
-    'The referee blows for half-time. A breather for both sides.',
-    'Half-time here, and the second half promises more of the same.',
-  ],
-  fulltimeWin: [
-    'Full time! {home} take the win and the crowd sings their name!',
-    'It is over — a famous win for {home}!',
-  ],
-  fulltimeDraw: [
-    'Full time, and it finishes level. Neither side could find a winner.',
-    'Honours even at the final whistle.',
-  ],
-  fulltimeLoss: [
-    'Full time — {away} take the spoils tonight.',
-    'The whistle goes and {home} are beaten. A night to forget.',
-  ],
-  shootout: [
-    'Penalties! Five kicks each, and the pressure is on.',
-    'It all comes down to this. Nerves of steel required.',
-  ],
-  crowd: [
-    'The crowd is in full voice behind the home side.',
-    'A Mexican wave rolls around the stands!',
-    'You can hear every chant from here — the noise is tremendous.',
-    'The away end is bouncing, flags waving.',
-  ],
-};
-
-export const CROWD_CHANTS = [
-  'HAR-BOR! HAR-BOR!',
-  'Olé, olé, olé!',
-  'We are the champions of the bay!',
-  'Sing for the Harbor, sing for the town!',
-  'One more goal, one more goal!',
-];
-
-// -------------------------------------------------------------- help text --
-
-export const HELP_LINES = [
-  'Move: Arrow keys or WASD — your nearest player to the ball is yours.',
-  'Pass: X or click anywhere on the pitch to pass toward it.',
-  'Shoot: SPACE — tap for a placed shot, hold to charge power. Aim with your movement keys.',
-  'Sprint: hold SHIFT — drains stamina (the green bar under your player).',
-  'Tackle: run into the ball carrier, or press Z to lunge.',
-  'Through ball: C — a pass into space ahead of a teammate.',
-  'Switch player: TAB cycles to the next teammate.',
-  'Pause: P or ESC. Mute: M. Help: H.',
-  'Penalty shootout: move the aim with the mouse or arrow keys, click or SPACE to shoot.',
-  'Win matches to earn coins, then spend them on upgrades between rounds.',
-];
-
-export const MENU_TIPS = [
-  'Tip: sprinting drains stamina — save it for the break.',
-  'Tip: a charged shot is powerful but slower to release.',
-  'Tip: click the pitch to pass exactly where you point.',
-  'Tip: your keeper dives further with The Wall upgrade.',
-  'Tip: rainy pitches make the ball skid — keep passes short.',
-  'Tip: through balls (C) beat a high defensive line.',
-  'Tip: win the tournament to lift the Harbor Lights Cup.',
-];
-
-export const TOURNAMENT_BLURB =
-  'Four clubs, one cup. Win the semi-final, then the final, and lift the Harbor Lights Cup. ' +
-  'Goals and wins earn coins — spend them on upgrades between rounds.';
-
-// Names for generated crowd fans and match officials (flavour only).
-export const OFFICIALS = [
-  'Referee: Dana Whitlock',
-  'Assistant: Piotr Zielinski',
-  'Fourth official: Mara Ellison',
-];
-
-export const STADIUMS = [
-  { name: 'Harbor Lights Arena', city: 'Portside', capacity: '28,400' },
-  { name: 'The Saltworks', city: 'Salt Bay', capacity: '19,200' },
-  { name: 'Windhaven Bowl', city: 'Windhaven', capacity: '24,750' },
-  { name: 'Northgate Fortress', city: 'Northgate', capacity: '31,000' },
-];
-
-// ------------------------------------------- extra commentary and flavour --
-// A second shelf of lines so long matches never repeat themselves. The
-// commentator draws from these pools by situation: weather, derby tension,
-// late goals, saves, and the crowd finding its voice.
-
-export const EXTRA_COMMENTARY = {
-  lateGoal: [
-    'Late drama! The Arena erupts as the ball hits the net!',
-    'In the dying minutes — a goal that changes everything!',
-    'The clock was the enemy, and they have beaten it!',
-    'You can hear the roar from the harbour itself!',
-  ],
-  equaliser: [
-    'Level again! This game refuses to sit still!',
-    'The equaliser! And the momentum swings once more!',
-    'Back on terms — what a response that is!',
-  ],
-  firstGoal: [
-    'The deadlock is broken! The first goal of the game!',
-    'There it is — the opener, and the crowd finds its voice!',
-  ],
-  woodwork: [
-    'Off the woodwork! The post is still shaking!',
-    'Inches from a goal — the frame saves the keeper!',
-    'That one had goal written all over it until the post intervened!',
-  ],
-  dribble: [
-    'He twists, he turns — the defender is left for dead!',
-    'A mazy run! The crowd is on its feet!',
-    'Past one, past two — this is wonderful to watch!',
-  ],
-  longShot: [
-    'From distance! The keeper saw it late!',
-    'He fancies it from range — and why not!',
-    'A speculative effort that had the crowd gasping!',
-  ],
-  rain: [
-    'The rain is coming down in sheets now, and the ball is skidding everywhere.',
-    'A wet ball is a lively ball — the keepers are earning their money tonight.',
-    'Puddles forming on the pitch, but the football flows on.',
-  ],
-  dusk: [
-    'The floodlights hum and the shadows stretch long across the stripes.',
-    'Golden hour at the Arena — the perfect setting for a cup tie.',
-  ],
-  crowdLoud: [
-    'The home end is in full voice — you can barely hear yourself think.',
-    'A wall of noise rolls down from the stands!',
-    'The twelfth player is doing its job tonight.',
-  ],
-  comeback: [
-    'From behind to in front — what a turnaround!',
-    'They were down, they were out, and now they lead!',
-  ],
-  penaltySave: [
-    'Saved! The keeper goes the right way and the Arena erupts!',
-    'What a stop! The penalty is parried away!',
-  ],
-  penaltyGoal: [
-    'Cool as you like — sent the keeper the wrong way!',
-    'Dispatched! No doubt about that one!',
-  ],
-  halftimeTalk: [
-    'The managers will have plenty to say at the break.',
-    'Both sides head for the tunnel with the game in the balance.',
-  ],
-  finalWhistle: [
-    'There goes the final whistle, and the Arena rises as one!',
-    'It is all over! The players sink to their knees — or leap into the air!',
-  ],
-};
-
-export const WEATHER_LINES = {
-  clear: 'A perfect afternoon for football — the stripes are fresh and the ball is true.',
-  rain: 'Rain on the roof, rain on the pitch, and a ball that will do unexpected things.',
-  dusk: 'The lights are on, the sky is gold, and the cup is waiting for a winner.',
-};
-
-export const DERBY_LINES = [
-  'Derby day at the Arena — the form book goes straight out of the window.',
-  'These two do not like each other, and the first tackle will tell you everything.',
-  'The crowd arrived early for this one. The noise started before kick-off.',
-];
-
-// Goal descriptions by where the shot came from.
-export function goalDescription(scorer, minute, fromDistance) {
-  if (fromDistance > 260) return `${scorer} scores from distance in the ${minute}th minute — an absolute rocket!`;
-  if (minute >= 80) return `${scorer} scores late in the ${minute}th minute — the Arena erupts!`;
-  if (minute <= 10) return `An early goal! ${scorer} strikes in the ${minute}th minute!`;
-  return `${scorer} finds the net in the ${minute}th minute!`;
+export function findUpgradeById(id) {
+  return UPGRADES.find((u) => u.id === id) || null;
 }
 
-// Chants the crowd cycles through when the home side is winning.
-export const WINNING_CHANTS = [
-  'We are winning, we are winning, sing it loud and sing it long!',
-  'Top of the league and top of the cup, Harbor never gives it up!',
-  'One nil, two nil, three nil — count them up, the goals are free!',
+export const COIN_REWARDS = { goal: 10, win: 50, draw: 25, tournamentStart: 100 };
+
+export const CHANTS = [
+  "Harbor! Harbor! Harbor FC!",
+  "Blue tide rising, hear us roar!",
+  "Sunset strikers, score once more!",
+  "Ole, ole, ole, Harbor!",
+  "From the docks to the top of the league!",
+  "One more goal beneath the sunset!",
+  "Harbor hearts never give in!",
+  "Sing for the blue, sing for the bay!",
 ];
+
+export const COMMENTARY = {
+  goal: [
+    "GOAL! A thunderbolt into the net!",
+    "GOAL! The sunset crowd erupts!",
+    "GOAL! Clinical finish, keeper had no chance!",
+    "GOAL! That one will be replayed all week!",
+    "GOAL! Pure striking instinct!",
+  ],
+  save: [
+    "What a save! The keeper flies across his line!",
+    "Brilliant stop! Palms it away at full stretch!",
+    "The Wall stands tall — saved!",
+    "Incredible reflexes from the goalkeeper!",
+    "Denied! The keeper reads it perfectly!",
+  ],
+  tackle: [
+    "A crunching tackle wins it back!",
+    "Perfectly timed challenge!",
+    "He nicks it away cleanly!",
+    "Strong in the tackle — possession turned over!",
+  ],
+  kickoff: [
+    "And we are underway beneath the sunset!",
+    "The referee blows the whistle — play begins!",
+    "Kickoff! Harbor FC get us started!",
+    "The match is on — ninety seconds of sunset football!",
+  ],
+};
+
+export const HELP_TEXT = [
+  "Move: WASD or arrow keys. Sprint: hold Shift.",
+  "Pass: click a teammate, or press Space to pass to the nearest one.",
+  "Shoot: hold and release the mouse, or press Enter — longer hold, harder shot.",
+  "Tackle: press X when close to the ball carrier.",
+  "Through ball: press C to slip a runner in behind.",
+  "Pause: P. Switch tactics: T cycles mentality, G cycles pressing.",
+  "Win matches to earn coins, then spend them on upgrades in the shop.",
+];
+export const HELP_LINES = HELP_TEXT;
