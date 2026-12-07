@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Striker Sunset — Harbor Lights Cup</title>
-<link rel="icon" href="data:,">
+<meta name="description" content="Striker Sunset — a 7-a-side soccer game at Sunset Stadium. Harbor FC vs Ember United.">
+<meta name="theme-color" content="#0b1220">
+<title>Striker Sunset — Harbor Lights Soccer</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <canvas id="game" width="1280" height="480" aria-label="Striker Sunset soccer game. Move with WASD or arrow keys, X to pass, Space to shoot, Shift to sprint."></canvas>
-  <p class="hint">WASD / arrows move · X pass · C through ball · SPACE shoot (hold to charge) · SHIFT sprint · Z tackle · TAB switch player · click the pitch to pass · P pause · H help · M mute</p>
-  <noscript><p class="hint">Striker Sunset needs JavaScript to play.</p></noscript>
+<main class="stage">
+  <canvas id="game" width="1280" height="480" tabindex="0" aria-label="Striker Sunset soccer game"></canvas>
+  <p class="hint">Move: WASD / Arrows &middot; Pass: X &middot; Through ball: C &middot; Shoot: hold SPACE, release to shoot &middot; Sprint: SHIFT &middot; Tackle: Z &middot; Switch: TAB &middot; Mentality: N &middot; Pressing: B &middot; Pause: P / ESC &middot; Help: H &middot; Mute: M &middot; Click pitch to pass &middot; In shootouts, aim with the mouse and click or press SPACE to shoot.</p>
+  <noscript><p class="hint">Striker Sunset needs JavaScript enabled to play.</p></noscript>
 </main>
 <script type="module" src="src/main.js"></script>
 </body>

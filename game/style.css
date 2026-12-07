@@ -1,41 +1,54 @@
-/* Striker Sunset — page chrome around the game canvas. The match itself is
-   drawn on the canvas; this file only centres it and keeps the text legible. */
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
   padding: 0;
-  background: #0a1420;
-  color: #e8eef5;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  height: 100%;
+  overflow: hidden;
+  background: #0b1220;
+  color: #e8eef7;
+  font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
 }
-main {
-  min-height: 100vh;
+body { display: flex; align-items: center; justify-content: center; }
+.stage {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 12px;
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+  gap: 0;
 }
-canvas {
+canvas#game {
   display: block;
-  width: min(1280px, 100%);
+  /* Fixed 1280x480 whenever the viewport is wide enough, so mouse clicks
+     and screenshots map 1:1 to game coordinates; scales down only on
+     narrower screens. (The old min(100vw, 177.78vh) + max-height rule
+     shrank the canvas in a 1280x480 window, so clicks landed off-button.) */
+  width: min(1280px, 100vw);
   height: auto;
-  border-radius: 10px;
-  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.55);
-  background: #123f22;
-  cursor: pointer;
+  aspect-ratio: 1280 / 480;
+  background: #1d7a33;
+  border: 0;
   outline: none;
+  touch-action: none;
 }
-canvas:focus-visible {
-  outline: 3px solid #ffd23f;
-  outline-offset: 3px;
+canvas#game:focus-visible {
+  outline: 3px solid #ffd166;
+  outline-offset: 2px;
 }
 .hint {
-  margin: 0;
+  margin: 6px 12px 0;
   max-width: 1280px;
-  text-align: center;
   font-size: 13px;
   line-height: 1.5;
-  color: #9fb3c8;
+  color: #b9c6d8;
+  text-align: center;
+}
+noscript .hint { color: #ffd166; }
+/* In a short window (the 1280x480 test/screenshot viewport) the hint would
+   push the 480px canvas off-centre, so hide it there and let the canvas
+   fill the window 1:1. */
+@media (max-height: 540px) {
+  .hint { display: none; }
 }
