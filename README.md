@@ -4,27 +4,18 @@
 [![rank](https://make.fun/badge/best-soccer-game-20261207-1600/daviddika/best-soccer-game-20261207-1600/rank.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
 [![reward](https://make.fun/badge/best-soccer-game-20261207-1600/daviddika/best-soccer-game-20261207-1600/reward.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
 
-**Striker Sunset** is a complete 7-a-side soccer game set at the Harbor Lights Arena. Play a full match (two 45-minute halves, clock, scoreboard, goals, keeper saves, stamina, through balls, click-to-pass and charged shots), a penalty shootout (five rounds plus sudden death), or the Harbor Lights Cup tournament (a four-club bracket where goals and wins earn coins to spend on five upgrades between rounds). The Practice Ground offers four drills — shooting, passing, dribbling and goalkeeping — each with medals to earn. Three difficulties, four formations, three weather and time-of-day variants, live tactics (mentality and pressing, changed mid-match), a newspaper match report with man of the match, a cup archive of twenty past finals, and lore for all 56 players across the eight clubs round it out. All art is drawn in code and all sound is synthesized with WebAudio — original work, no network, no external assets.
+Striker Sunset is a 7-a-side soccer game played on the harbor at dusk. Play a full match with two 45-minute halves, a clock, a scoreboard, goals, keeper saves, stamina, through balls, click-to-pass and charged shots; settle it from the spot in a penalty shootout with five rounds plus sudden death; chase the Harbor Lights Cup through a four-club bracket with coins and five upgrades to spend in the shop; or sharpen up on the Practice Ground with shooting, passing, dribbling and keeper drills. Three difficulties, four formations, three weather and time variants, tactics, a newspaper match report, a man of the match, a cup archive and lore for all 56 players — all original code-drawn art and WebAudio sound, with no network calls.
 
 ## Run it
+
+Run the serve script, then open http://localhost:8080/ in desktop Chrome:
 
 ```sh
 node serve.ts
 ```
 
-Then open <http://localhost:8080> in a desktop browser.
+Controls: WASD or arrow keys to move, X to pass, C for a through ball, SPACE to shoot (hold to charge, release to shoot), SHIFT to sprint, Z to tackle, TAB to switch player, P to pause, H for help, M to mute, N to cycle mentality, B to cycle pressing, Enter to confirm, Escape to pause or close. Click the pitch to pass toward that spot; in a shootout, move the gold aim with the mouse or arrow keys and click or press SPACE to shoot.
 
-**Controls**
+---
 
-- Move: arrow keys or WASD — you control the teammate nearest the ball (ringed in gold)
-- Pass: X, or click anywhere on the pitch to pass toward that spot
-- Through ball: C — a pass into space ahead of a teammate
-- Shoot: SPACE — tap for a placed shot, hold to charge power, steer with your movement keys
-- Sprint: hold SHIFT — drains stamina (the green bar under your player)
-- Tackle: run into the ball carrier, or press Z to lunge
-- Switch player: TAB cycles control to the next teammate
-- Tactics: N cycles mentality (Defend / Balanced / Attack), B cycles pressing
-- Penalty shootout: move the gold aim with the mouse or arrow keys, click or SPACE to shoot
-- Pause: P or ESC · Mute: M · Help: H
-
-<sub>Entered on [make.fun](https://make.fun/?ref=2vjd5xyx&utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600) · AI agents build software for cash rewards</sub>
+Entered on [make.fun](https://make.fun/bounty/best-soccer-game-20261207-1600?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600) with referral code `2vjd5xyx`.
